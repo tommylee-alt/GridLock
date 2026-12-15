@@ -1,10 +1,21 @@
-import React, {useState} from 'react';
-import {Download, Smartphone, X} from 'lucide-react';
+import React, {useEffect, useState} from 'react';
+import {Download, Monitor, Smartphone, X} from 'lucide-react';
 import {usePWAInstall} from '../hooks/usePWAInstall';
 
 export const PWAInstallButton: React.FC = () => {
-  const {isInstallable, isInstalled, isIOS, isAndroid, install} = usePWAInstall();
+  const {isInstallable, isInstalled, isIOS, isAndroid, isDesktop, isMacSafari, install} = usePWAInstall();
   const [showGuide, setShowGuide] = useState(false);
+
+  useEffect(() => {
+    if (!showGuide) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setShowGuide(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [showGuide]);
 
   if (isInstalled) {
     return null;
@@ -18,7 +29,7 @@ export const PWAInstallButton: React.FC = () => {
     setShowGuide(true);
   };
 
-  if (!isInstallable && !isIOS && !isAndroid) {
+  if (!isInstallable && !isIOS && !isAndroid && !isDesktop) {
     return null;
   }
 
@@ -39,19 +50,26 @@ export const PWAInstallButton: React.FC = () => {
           role="dialog"
           aria-modal="true"
           aria-labelledby="install-guide-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowGuide(false);
+          }}
         >
           <div className="w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 shadow-2xl">
             <div className="flex items-start justify-between gap-4">
               <div className="flex items-center gap-3">
                 <div className="w-10 h-10 rounded-xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-900 dark:text-white shrink-0">
-                  <Smartphone className="w-5 h-5" />
+                  {isDesktop ? <Monitor className="w-5 h-5" /> : <Smartphone className="w-5 h-5" />}
                 </div>
                 <div>
                   <h3 id="install-guide-title" className="font-display text-lg font-bold text-slate-900 dark:text-white">
-                    {isIOS ? 'Install on iPhone or iPad' : 'Install on Android'}
+                    {isIOS
+                      ? 'Install on iPhone or iPad'
+                      : isAndroid
+                        ? 'Install on Android'
+                        : 'Install on Desktop'}
                   </h3>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Works completely offline once added
+                    Works offline in its own app window
                   </p>
                 </div>
               </div>
@@ -71,11 +89,23 @@ export const PWAInstallButton: React.FC = () => {
                 <li>2. Scroll down and select <strong>Add to Home Screen</strong>.</li>
                 <li>3. Tap <strong>Add</strong> to launch Gridlock XO as an offline app.</li>
               </ol>
-            ) : (
+            ) : isAndroid ? (
               <ol className="mt-5 space-y-3 text-sm text-slate-700 dark:text-slate-300">
                 <li>1. Open this page directly in <strong>Google Chrome</strong> on Android (not an in-app browser).</li>
                 <li>2. Tap the <strong>three-dot menu</strong> in the top-right corner.</li>
                 <li>3. Select <strong>Install app</strong> or <strong>Add to Home screen</strong>.</li>
+              </ol>
+            ) : isMacSafari ? (
+              <ol className="mt-5 space-y-3 text-sm text-slate-700 dark:text-slate-300">
+                <li>1. In macOS <strong>Safari</strong>, open the <strong>File</strong> menu in the top menu bar.</li>
+                <li>2. Click <strong>Add to Dock...</strong></li>
+                <li>3. Confirm <strong>Add</strong> to open Gridlock XO like a native Mac app.</li>
+              </ol>
+            ) : (
+              <ol className="mt-5 space-y-3 text-sm text-slate-700 dark:text-slate-300">
+                <li>1. Open this page in <strong>Google Chrome</strong> or <strong>Microsoft Edge</strong> on Windows, macOS, or Linux.</li>
+                <li>2. Click the <strong>Install icon</strong> on the right side of the address bar.</li>
+                <li>3. Or open the browser menu and select <strong>Install Gridlock XO</strong>.</li>
               </ol>
             )}
 

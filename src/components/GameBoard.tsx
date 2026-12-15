@@ -1,4 +1,4 @@
-import React from 'react';
+import React, {useRef} from 'react';
 import type {CellValue, Player, WinInfo} from '../types/game';
 import {THEME_PRESETS, type BoardThemeId} from '../utils/themePresets';
 
@@ -41,6 +41,7 @@ export const GameBoard: React.FC<GameBoardProps> = ({
   animationsEnabled,
   onCellClick,
 }) => {
+  const cellRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const winSet = new Set(winInfo?.line ?? []);
   const theme = THEME_PRESETS[boardTheme] ?? THEME_PRESETS.classic;
 
@@ -60,9 +61,34 @@ export const GameBoard: React.FC<GameBoardProps> = ({
     };
   }
 
+  const handleCellKeyDown = (index: number, e: React.KeyboardEvent<HTMLButtonElement>) => {
+    const row = Math.floor(index / 3);
+    const col = index % 3;
+    let targetIndex: number | null = null;
+
+    if (e.key === 'ArrowRight') {
+      targetIndex = row * 3 + ((col + 1) % 3);
+    } else if (e.key === 'ArrowLeft') {
+      targetIndex = row * 3 + ((col + 2) % 3);
+    } else if (e.key === 'ArrowDown') {
+      targetIndex = ((row + 1) % 3) * 3 + col;
+    } else if (e.key === 'ArrowUp') {
+      targetIndex = ((row + 2) % 3) * 3 + col;
+    } else if (e.key === 'Home') {
+      targetIndex = 0;
+    } else if (e.key === 'End') {
+      targetIndex = 8;
+    }
+
+    if (targetIndex !== null) {
+      e.preventDefault();
+      cellRefs.current[targetIndex]?.focus();
+    }
+  };
+
   return (
     <div
-      className={`relative w-full max-w-[380px] sm:max-w-[420px] aspect-square mx-auto p-3 sm:p-4 rounded-3xl border shadow-sm select-none transition-colors ${theme.boardFrameClass}`}
+      className={`relative w-full max-w-[380px] sm:max-w-[430px] lg:max-w-[470px] aspect-square mx-auto p-3 sm:p-4 rounded-3xl border shadow-sm select-none transition-colors ${theme.boardFrameClass}`}
     >
       <div
         className="grid grid-cols-3 grid-rows-3 gap-2.5 sm:gap-3 w-full h-full"
@@ -77,18 +103,26 @@ export const GameBoard: React.FC<GameBoardProps> = ({
 
           const row = Math.floor(index / 3) + 1;
           const col = (index % 3) + 1;
-          const ariaLabel = `Row ${row}, Column ${col}${cell ? `, marked ${cell}` : ', empty'}${
+          const ariaLabel = `Cell ${index + 1}, Row ${row}, Column ${col}${cell ? `, marked ${cell}` : ', empty'}${
             isFading ? ', oldest mark will clear next' : ''
           }`;
 
           return (
             <button
               key={index}
+              ref={(el) => {
+                cellRefs.current[index] = el;
+              }}
               type="button"
-              disabled={!isClickable}
-              onClick={() => onCellClick(index)}
+              aria-disabled={!isClickable}
+              onClick={() => {
+                if (isClickable) {
+                  onCellClick(index);
+                }
+              }}
+              onKeyDown={(e) => handleCellKeyDown(index, e)}
               aria-label={ariaLabel}
-              className={`relative flex items-center justify-center rounded-2xl border transition duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 ${
+              className={`group relative flex items-center justify-center rounded-2xl border transition duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 ${
                 isWinningCell
                   ? winInfo?.winner === 'X'
                     ? theme.xWinCellClass
@@ -153,7 +187,7 @@ export const GameBoard: React.FC<GameBoardProps> = ({
 
               {cell === null && isClickable && showMoveHints && (
                 <span
-                  className={`opacity-0 hover:opacity-20 transition-opacity font-display text-3xl sm:text-4xl font-bold pointer-events-none ${
+                  className={`opacity-0 group-hover:opacity-20 group-focus-visible:opacity-25 transition-opacity font-display text-3xl sm:text-4xl font-bold pointer-events-none ${
                     currentTurn === 'X' ? theme.xTextClass : theme.oTextClass
                   }`}
                   aria-hidden="true"

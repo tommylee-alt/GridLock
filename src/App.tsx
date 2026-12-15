@@ -20,6 +20,7 @@ import {P2PPanel} from './components/P2PPanel';
 import {PWAInstallButton} from './components/PWAInstallButton';
 import {PWAUpdateBanner} from './components/PWAUpdateBanner';
 import {SettingsModal} from './components/SettingsModal';
+import {SiteLaunchScreen} from './components/SiteLaunchScreen';
 import {useOnlineMultiplayer} from './hooks/useOnlineMultiplayer';
 import {useOnlineStatus} from './hooks/useOnlineStatus';
 import {usePWAUpdate} from './hooks/usePWAUpdate';
@@ -37,7 +38,14 @@ import type {
   StatsByMode,
   WinInfo,
 } from './types/game';
-import {connectBleSession, type BleSession, type GamePacket} from './utils/bluetoothTransport';
+import {
+  connectBleSession,
+  connectBluetoothSerialSession,
+  connectNativeBluetoothDevice,
+  startNativeBluetoothHost,
+  type BleSession,
+  type GamePacket,
+} from './utils/bluetoothTransport';
 import {
   applyMove,
   checkWinner,
@@ -59,13 +67,38 @@ import {
   STATS_KEY,
 } from './utils/storageMigration';
 
+const SITE_OPENED_SESSION_KEY = 'gridlock_xo_opened';
+
+function getInitialAppOpened(): boolean {
+  if (typeof window === 'undefined') return true;
+  const isStandalone =
+    window.matchMedia('(display-mode: standalone)').matches ||
+    (window.navigator as unknown as {standalone?: boolean}).standalone === true;
+  const isNative = Boolean(
+    (window as unknown as {Capacitor?: {isNativePlatform?: () => boolean}}).Capacitor?.isNativePlatform?.()
+  );
+  if (isStandalone || isNative) return true;
+  try {
+    return sessionStorage.getItem(SITE_OPENED_SESSION_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
 export default function App() {
   const [prefs, setPrefs] = useState<MatchPreferences>(loadSafePrefs);
   const [stats, setStats] = useState<StatsByMode>(loadSafeStats);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [appOpened, setAppOpened] = useState<boolean>(getInitialAppOpened);
+  const [hasPendingInvite, setHasPendingInvite] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    const params = new URLSearchParams(window.location.search);
+    return Boolean(params.get('challenge') || params.get('join'));
+  });
   const isOnline = useOnlineStatus();
   const pwaUpdate = usePWAUpdate();
   const pendingChallengeRef = useRef<string | null>(null);
+  const pendingJoinRef = useRef<string | null>(null);
   const lastOnlineRoundRef = useRef<string>('');
   const lastOnlineMovesRef = useRef<number>(0);
 
@@ -80,6 +113,8 @@ export default function App() {
 
   // Bluetooth state
   const bleSessionRef = useRef<BleSession | null>(null);
+  const nativeHostCancelRef = useRef<(() => void) | null>(null);
+  const [isHostingNativeBt, setIsHostingNativeBt] = useState(false);
   const [bleStatus, setBleStatus] = useState<ConnectionStatus>({
     state: 'disconnected',
     localSymbol: 'X',
@@ -252,6 +287,7 @@ export default function App() {
   // Cleanup connections on unmount
   useEffect(() => {
     return () => {
+      nativeHostCancelRef.current?.();
       bleSessionRef.current?.disconnect();
       p2pSessionRef.current?.close();
     };
@@ -337,7 +373,7 @@ export default function App() {
     onRoomUpdated: handleOnlineRoomUpdated,
   });
 
-  // Handle ?challenge=XO-XXXX share link once socket is ready
+  // Handle ?challenge=XO-XXXX share link once app is opened and socket is ready
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const challengeParam = params.get('challenge');
@@ -349,12 +385,13 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (online.wsStatus === 'ready' && pendingChallengeRef.current) {
+    if (appOpened && online.wsStatus === 'ready' && pendingChallengeRef.current) {
       const target = pendingChallengeRef.current;
       pendingChallengeRef.current = null;
+      setHasPendingInvite(false);
       online.sendInvite(target, prefs.variant);
     }
-  }, [online.wsStatus, online.sendInvite, prefs.variant]);
+  }, [appOpened, online.wsStatus, online.sendInvite, prefs.variant]);
 
   const handleCellClick = (index: number) => {
     if (prefs.mode === 'online') {
@@ -425,6 +462,49 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [prefs.autoNextRound, prefs.mode, phase, handleNewRound]);
 
+  // Desktop keyboard shortcuts: 1-9 place mark, R restart, M mute, S settings
+  const keyboardHandlersRef = useRef({
+    onCellClick: handleCellClick,
+    onNewRound: handleNewRound,
+  });
+  keyboardHandlersRef.current = {
+    onCellClick: handleCellClick,
+    onNewRound: handleNewRound,
+  };
+
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (!appOpened || settingsOpen || e.metaKey || e.ctrlKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+
+      if (e.key >= '1' && e.key <= '9') {
+        e.preventDefault();
+        keyboardHandlersRef.current.onCellClick(Number(e.key) - 1);
+      } else if (e.key === 'r' || e.key === 'R') {
+        e.preventDefault();
+        keyboardHandlersRef.current.onNewRound();
+      } else if (e.key === 'm' || e.key === 'M') {
+        e.preventDefault();
+        setPrefs((p) => ({...p, soundEnabled: !p.soundEnabled}));
+      } else if (e.key === 's' || e.key === 'S') {
+        e.preventDefault();
+        setSettingsOpen(true);
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [appOpened, settingsOpen]);
+
   const handleVariantChange = (variant: RuleVariant) => {
     if (prefs.mode === 'online' && online.room) {
       online.changeRoomVariant(variant);
@@ -443,7 +523,130 @@ export default function App() {
     resetBoardLocal('X');
   };
 
-  // Bluetooth handlers
+  // Bluetooth handlers (Native Device Bluetooth Classic SPP, Desktop Serial SPP, and Browser BLE)
+  const handleHostNativeBluetooth = async () => {
+    nativeHostCancelRef.current?.();
+    bleSessionRef.current?.disconnect();
+    setIsHostingNativeBt(true);
+    setBleStatus({state: 'disconnected', localSymbol: 'X'});
+    try {
+      const host = await startNativeBluetoothHost({
+        onConnected: (session) => {
+          setIsHostingNativeBt(false);
+          nativeHostCancelRef.current = null;
+          bleSessionRef.current = session;
+          setBleStatus({
+            state: 'connected',
+            deviceName: session.deviceName,
+            transportLabel: session.transportLabel,
+            localSymbol: 'X',
+          });
+          resetBoardLocal('X');
+        },
+        onPacket: handleIncomingPacket,
+        onDisconnect: () => {
+          setIsHostingNativeBt(false);
+          nativeHostCancelRef.current = null;
+          bleSessionRef.current = null;
+          setBleStatus((prev) => ({
+            state: 'disconnected',
+            localSymbol: prev.localSymbol,
+          }));
+        },
+        onError: (message) => {
+          setIsHostingNativeBt(false);
+          nativeHostCancelRef.current = null;
+          setBleStatus((prev) => ({
+            state: 'error',
+            errorMessage: message,
+            localSymbol: prev.localSymbol,
+          }));
+        },
+      });
+      nativeHostCancelRef.current = host.cancelHosting;
+    } catch (err) {
+      setIsHostingNativeBt(false);
+      setBleStatus((prev) => ({
+        state: 'error',
+        errorMessage: err instanceof Error ? err.message : 'Unable to host Bluetooth match.',
+        localSymbol: prev.localSymbol,
+      }));
+    }
+  };
+
+  const handleCancelHostNativeBluetooth = () => {
+    nativeHostCancelRef.current?.();
+    nativeHostCancelRef.current = null;
+    setIsHostingNativeBt(false);
+  };
+
+  const handleConnectNativeBluetoothDevice = async (address: string) => {
+    nativeHostCancelRef.current?.();
+    nativeHostCancelRef.current = null;
+    setIsHostingNativeBt(false);
+    bleSessionRef.current?.disconnect();
+    setBleStatus({state: 'connecting', localSymbol: 'O'});
+    try {
+      const session = await connectNativeBluetoothDevice({
+        address,
+        onPacket: handleIncomingPacket,
+        onDisconnect: () => {
+          bleSessionRef.current = null;
+          setBleStatus((prev) => ({
+            state: 'disconnected',
+            localSymbol: prev.localSymbol,
+          }));
+        },
+      });
+      bleSessionRef.current = session;
+      setBleStatus({
+        state: 'connected',
+        deviceName: session.deviceName,
+        transportLabel: session.transportLabel,
+        localSymbol: 'O',
+      });
+      resetBoardLocal('X');
+    } catch (err) {
+      setBleStatus({
+        state: 'error',
+        errorMessage: err instanceof Error ? err.message : 'Could not connect to paired Bluetooth device.',
+        localSymbol: 'O',
+      });
+    }
+  };
+
+  const handleConnectSerialBluetooth = async () => {
+    bleSessionRef.current?.disconnect();
+    setBleStatus({state: 'connecting', localSymbol: 'O'});
+    try {
+      const session = await connectBluetoothSerialSession({
+        onPacket: handleIncomingPacket,
+        onDisconnect: () => {
+          bleSessionRef.current = null;
+          setBleStatus((prev) => ({
+            state: 'disconnected',
+            localSymbol: prev.localSymbol,
+          }));
+        },
+      });
+      bleSessionRef.current = session;
+      setBleStatus({
+        state: 'connected',
+        deviceName: session.deviceName,
+        transportLabel: session.transportLabel,
+        localSymbol: 'O',
+      });
+      resetBoardLocal('X');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to open Bluetooth serial port.';
+      setBleStatus({
+        state: 'error',
+        errorMessage: msg.includes('No port selected') ? 'Bluetooth device selection cancelled.' : msg,
+        localSymbol: 'O',
+      });
+    }
+  };
+
   const handleBleConnect = async (filterByService: boolean) => {
     bleSessionRef.current?.disconnect();
     setBleStatus({state: 'connecting', localSymbol: bleStatus.localSymbol});
@@ -463,6 +666,7 @@ export default function App() {
       setBleStatus((prev) => ({
         state: 'connected',
         deviceName: session.deviceName,
+        transportLabel: session.transportLabel,
         localSymbol: prev.localSymbol,
       }));
       resetBoardLocal('X');
@@ -477,6 +681,9 @@ export default function App() {
   };
 
   const handleBleDisconnect = () => {
+    nativeHostCancelRef.current?.();
+    nativeHostCancelRef.current = null;
+    setIsHostingNativeBt(false);
     bleSessionRef.current?.disconnect();
     bleSessionRef.current = null;
     setBleStatus((prev) => ({state: 'disconnected', localSymbol: prev.localSymbol}));
@@ -558,15 +765,24 @@ export default function App() {
     [handleIncomingPacket, resetBoardLocal]
   );
 
-  // Auto-open Direct Link and join when launched from a shared invite URL or QR scan
+  // Capture ?join= invite and run once user taps Open App (or auto-opens in installed app)
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const joinParam = params.get('join');
     if (!joinParam) return;
     window.history.replaceState({}, '', window.location.pathname);
+    pendingJoinRef.current = joinParam;
     setPrefs((p) => ({...p, mode: 'p2p'}));
-    handleP2PJoinHost(joinParam);
-  }, [handleP2PJoinHost]);
+  }, []);
+
+  useEffect(() => {
+    if (appOpened && pendingJoinRef.current) {
+      const code = pendingJoinRef.current;
+      pendingJoinRef.current = null;
+      setHasPendingInvite(false);
+      handleP2PJoinHost(code);
+    }
+  }, [appOpened, handleP2PJoinHost]);
 
   const handleP2PDisconnect = () => {
     p2pSessionRef.current?.close();
@@ -649,7 +865,7 @@ export default function App() {
         ? `Your turn (${bleStatus.localSymbol})`
         : `Waiting for ${bleStatus.deviceName || 'peer'}...`;
     }
-    if (p2pStatus.state !== 'connected') return 'Connect two phones to play';
+    if (p2pStatus.state !== 'connected') return 'Connect two devices to play';
     return activeCurrentTurn === p2pStatus.localSymbol
       ? `Your turn (${p2pStatus.localSymbol})`
       : "Waiting for friend's move...";
@@ -706,11 +922,69 @@ export default function App() {
     (prefs.mode === 'bluetooth' && bleStatus.state !== 'connected') ||
     (prefs.mode === 'p2p' && p2pStatus.state !== 'connected');
 
+  const handleOpenApp = () => {
+    try {
+      sessionStorage.setItem(SITE_OPENED_SESSION_KEY, '1');
+    } catch {
+      // Ignore storage errors
+    }
+    setAppOpened(true);
+    pwaUpdate.triggerOpenReminder();
+  };
+
+  const settingsModalElement = (
+    <SettingsModal
+      open={settingsOpen}
+      prefs={prefs}
+      needRefresh={pwaUpdate.needRefresh}
+      isCheckingUpdate={pwaUpdate.isChecking}
+      updateCheckMessage={pwaUpdate.checkMessage}
+      onCheckForUpdates={pwaUpdate.checkForUpdates}
+      onApplyUpdate={pwaUpdate.applyUpdate}
+      onUpdatePrefs={(patch) => setPrefs((prev) => ({...prev, ...patch}))}
+      onResetAllStats={() => setStats(DEFAULT_STATS)}
+      onRestoreDefaults={() =>
+        setPrefs((prev) => ({
+          ...DEFAULT_PREFS,
+          mode: prev.mode,
+          variant: prev.variant,
+          playerId: prev.playerId,
+          onlineName: prev.onlineName,
+        }))
+      }
+      onClose={() => setSettingsOpen(false)}
+    />
+  );
+
+  if (!appOpened) {
+    return (
+      <>
+        <OfflineIndicator />
+        <PWAUpdateBanner
+          needRefresh={pwaUpdate.showUpdateReminder}
+          offlineReady={pwaUpdate.offlineReady}
+          reconnectState={pwaUpdate.reconnectState}
+          onApplyUpdate={pwaUpdate.applyUpdate}
+          onDismissUpdate={pwaUpdate.dismissUpdate}
+          onDismissOfflineReady={pwaUpdate.dismissOfflineReady}
+          onDismissReconnectState={pwaUpdate.dismissReconnectState}
+        />
+        <SiteLaunchScreen
+          hasPendingInvite={hasPendingInvite}
+          updateAvailable={pwaUpdate.needRefresh}
+          onOpenApp={handleOpenApp}
+          onOpenSettings={() => setSettingsOpen(true)}
+        />
+        {settingsModalElement}
+      </>
+    );
+  }
+
   return (
     <div className="min-h-dvh flex flex-col bg-[#F4F5F7] dark:bg-[#090E1A] text-slate-900 dark:text-slate-100 transition-colors">
       <OfflineIndicator />
       <PWAUpdateBanner
-        needRefresh={pwaUpdate.needRefresh}
+        needRefresh={pwaUpdate.showUpdateReminder}
         offlineReady={pwaUpdate.offlineReady}
         reconnectState={pwaUpdate.reconnectState}
         onApplyUpdate={pwaUpdate.applyUpdate}
@@ -721,7 +995,7 @@ export default function App() {
 
       {online.incomingChallenge && prefs.mode !== 'online' && (
         <div role="status" className="bg-slate-900 dark:bg-sky-950 text-white border-b border-slate-800 px-4 py-2.5">
-          <div className="max-w-5xl mx-auto flex items-center justify-between gap-3">
+          <div className="max-w-6xl mx-auto flex items-center justify-between gap-3">
             <div className="flex items-center gap-2 min-w-0 text-xs sm:text-sm font-medium">
               <UserCheck className="w-4 h-4 text-sky-400 shrink-0" />
               <span className="truncate">
@@ -748,12 +1022,33 @@ export default function App() {
         </div>
       )}
 
-      {/* Top Bar Contract: Brand wordmark + utility controls */}
+      {/* Top Bar Contract: Brand wordmark + Desktop mode nav + utility actions */}
       <header className="sticky top-0 z-30 h-14 bg-white/85 dark:bg-slate-900/85 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800/80">
-        <div className="max-w-5xl mx-auto h-full px-4 sm:px-6 flex items-center justify-between gap-4">
+        <div className="max-w-6xl mx-auto h-full px-4 sm:px-6 flex items-center justify-between gap-4 lg:gap-8">
           <span className="font-display text-lg font-extrabold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0">
             Gridlock XO
           </span>
+
+          <nav aria-label="Game Modes" className="hidden md:flex items-center gap-1 lg:gap-1.5">
+            {modeTabs.map((tab) => {
+              const active = prefs.mode === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => handleModeChange(tab.id)}
+                  className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition whitespace-nowrap shrink-0 cursor-pointer ${
+                    active
+                      ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900'
+                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  {tab.icon}
+                  <span>{tab.label}</span>
+                </button>
+              );
+            })}
+          </nav>
 
           <div className="flex items-center gap-2 shrink-0">
             <PWAInstallButton />
@@ -762,6 +1057,7 @@ export default function App() {
               type="button"
               onClick={() => setPrefs((p) => ({...p, soundEnabled: !p.soundEnabled}))}
               aria-label={prefs.soundEnabled ? 'Mute sound effects' : 'Enable sound effects'}
+              title={prefs.soundEnabled ? 'Mute sound (M)' : 'Unmute sound (M)'}
               className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
             >
               {prefs.soundEnabled ? <Volume2 className="w-4.5 h-4.5" /> : <VolumeX className="w-4.5 h-4.5" />}
@@ -771,6 +1067,7 @@ export default function App() {
               type="button"
               onClick={() => setSettingsOpen(true)}
               aria-label={pwaUpdate.needRefresh ? 'Open settings (update available)' : 'Open settings'}
+              title="Settings (S)"
               className="relative min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
             >
               <Settings className="w-4.5 h-4.5" />
@@ -786,8 +1083,8 @@ export default function App() {
       </header>
 
       {/* Main Arena */}
-      <main className="flex-1 max-w-5xl w-full mx-auto px-4 sm:px-6 pt-5 pb-24 md:pb-10">
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8 items-start">
+      <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 pt-5 lg:pt-8 pb-24 md:pb-10">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-10 items-start">
           {/* Left Column: Scoreboard + Board + Round Actions */}
           <section className="lg:col-span-7 space-y-4">
             {/* Mobile-first pairing prompt when disconnected in Online/Bluetooth/P2P mode */}
@@ -815,7 +1112,12 @@ export default function App() {
                 ) : prefs.mode === 'bluetooth' ? (
                   <BluetoothPanel
                     connection={bleStatus}
-                    onConnect={handleBleConnect}
+                    isHostingNative={isHostingNativeBt}
+                    onHostNative={handleHostNativeBluetooth}
+                    onCancelHostNative={handleCancelHostNativeBluetooth}
+                    onConnectNativeDevice={handleConnectNativeBluetoothDevice}
+                    onConnectSerialBluetooth={handleConnectSerialBluetooth}
+                    onConnectBle={handleBleConnect}
                     onDisconnect={handleBleDisconnect}
                     onSelectSymbol={(sym) => setBleStatus((p) => ({...p, localSymbol: sym}))}
                     onSwitchToP2P={() => handleModeChange('p2p')}
@@ -912,7 +1214,7 @@ export default function App() {
             />
 
             {/* Primary Round Controls */}
-            <div className="flex items-center justify-between gap-3 max-w-[380px] sm:max-w-[420px] mx-auto pt-1">
+            <div className="flex items-center justify-between gap-3 max-w-[380px] sm:max-w-[430px] lg:max-w-[470px] mx-auto pt-1">
               <button
                 type="button"
                 onClick={handleNewRound}
@@ -941,30 +1243,8 @@ export default function App() {
             </div>
           </section>
 
-          {/* Right Column: Mode Switcher, Settings & Connectivity */}
+          {/* Right Column: Rules, Connectivity & Session Stats */}
           <aside className="lg:col-span-5 space-y-4">
-            {/* Desktop Mode Switcher */}
-            <div className="hidden md:grid grid-cols-5 gap-1 p-1 rounded-2xl bg-slate-200/75 dark:bg-slate-800/80">
-              {modeTabs.map((tab) => {
-                const active = prefs.mode === tab.id;
-                return (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    onClick={() => handleModeChange(tab.id)}
-                    className={`min-h-[42px] px-2 py-2 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition whitespace-nowrap cursor-pointer ${
-                      active
-                        ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
-                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                    }`}
-                  >
-                    {tab.icon}
-                    <span>{tab.shortLabel}</span>
-                  </button>
-                );
-              })}
-            </div>
-
             {/* Mode Setup Card */}
             <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-5">
               {/* Rule Variant Explanation */}
@@ -1069,7 +1349,7 @@ export default function App() {
                       Pass &amp; Play Offline
                     </h3>
                     <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-                      Share one phone with a friend. Starting mark alternates automatically between X and O every new round.
+                      Share one screen with a friend. Starting mark alternates automatically between X and O every new round.
                     </p>
                   </div>
                 )}
@@ -1098,7 +1378,12 @@ export default function App() {
                 {prefs.mode === 'bluetooth' && (
                   <BluetoothPanel
                     connection={bleStatus}
-                    onConnect={handleBleConnect}
+                    isHostingNative={isHostingNativeBt}
+                    onHostNative={handleHostNativeBluetooth}
+                    onCancelHostNative={handleCancelHostNativeBluetooth}
+                    onConnectNativeDevice={handleConnectNativeBluetoothDevice}
+                    onConnectSerialBluetooth={handleConnectSerialBluetooth}
+                    onConnectBle={handleBleConnect}
                     onDisconnect={handleBleDisconnect}
                     onSelectSymbol={(sym) => setBleStatus((p) => ({...p, localSymbol: sym}))}
                     onSwitchToP2P={() => handleModeChange('p2p')}
@@ -1148,6 +1433,12 @@ export default function App() {
                   Reset Stats
                 </button>
               </div>
+
+              {/* Desktop Keyboard Legend */}
+              <div className="hidden lg:flex items-center justify-between gap-2 border-t border-slate-200/80 dark:border-slate-800 pt-3 text-[11px] text-slate-500 dark:text-slate-400">
+                <span>Keyboard: 1–9 play · Arrows move · R restart</span>
+                <span>M mute · S settings</span>
+              </div>
             </div>
           </aside>
         </div>
@@ -1180,25 +1471,7 @@ export default function App() {
         </div>
       </nav>
 
-      <SettingsModal
-        open={settingsOpen}
-        prefs={prefs}
-        needRefresh={pwaUpdate.needRefresh}
-        isCheckingUpdate={pwaUpdate.isChecking}
-        updateCheckMessage={pwaUpdate.checkMessage}
-        onCheckForUpdates={pwaUpdate.checkForUpdates}
-        onApplyUpdate={pwaUpdate.applyUpdate}
-        onUpdatePrefs={(patch) => setPrefs((prev) => ({...prev, ...patch}))}
-        onResetAllStats={() => setStats(DEFAULT_STATS)}
-        onRestoreDefaults={() =>
-          setPrefs((prev) => ({
-            ...DEFAULT_PREFS,
-            mode: prev.mode,
-            variant: prev.variant,
-          }))
-        }
-        onClose={() => setSettingsOpen(false)}
-      />
+      {settingsModalElement}
     </div>
   );
 }

@@ -29,11 +29,11 @@ export const PWAUpdateBanner: React.FC<PWAUpdateBannerProps> = ({
         role="status"
         className="bg-sky-600 text-white border-b border-sky-700 px-4 py-2.5"
       >
-        <div className="max-w-5xl mx-auto flex items-center justify-between gap-3">
+        <div className="max-w-6xl mx-auto flex items-center justify-between gap-3">
           <div className="flex items-center gap-2 min-w-0 text-xs sm:text-sm font-medium">
             <RefreshCw className="w-4 h-4 shrink-0" />
             <span className="truncate">
-              Update ready · Tap Update Now to save new features offline
+              App update ready · Install now or tap Later (reminded next open)
             </span>
           </div>
           <div className="flex items-center gap-2 shrink-0">
@@ -47,10 +47,9 @@ export const PWAUpdateBanner: React.FC<PWAUpdateBannerProps> = ({
             <button
               type="button"
               onClick={onDismissUpdate}
-              aria-label="Dismiss update notice"
-              className="min-w-[34px] min-h-[34px] flex items-center justify-center rounded-lg hover:bg-sky-700/60 transition cursor-pointer"
+              className="min-h-[34px] px-2.5 py-1 rounded-lg bg-sky-700/70 text-white text-xs font-semibold hover:bg-sky-700 transition whitespace-nowrap cursor-pointer"
             >
-              <X className="w-4 h-4" />
+              Later
             </button>
           </div>
         </div>
@@ -64,7 +63,7 @@ export const PWAUpdateBanner: React.FC<PWAUpdateBannerProps> = ({
         role="status"
         className="bg-slate-800 text-white border-b border-slate-700 px-4 py-2"
       >
-        <div className="max-w-5xl mx-auto flex items-center justify-between gap-3">
+        <div className="max-w-6xl mx-auto flex items-center justify-between gap-3">
           <div className="flex items-center gap-2 min-w-0 text-xs font-medium">
             <RefreshCw className="w-3.5 h-3.5 shrink-0 animate-spin" />
             <span className="truncate">Back online · Checking for app updates...</span>
@@ -88,7 +87,7 @@ export const PWAUpdateBanner: React.FC<PWAUpdateBannerProps> = ({
         role="status"
         className="bg-emerald-600 text-white border-b border-emerald-700 px-4 py-2"
       >
-        <div className="max-w-5xl mx-auto flex items-center justify-between gap-3">
+        <div className="max-w-6xl mx-auto flex items-center justify-between gap-3">
           <div className="flex items-center gap-2 min-w-0 text-xs font-medium">
             <Wifi className="w-3.5 h-3.5 shrink-0" />
             <span className="truncate">Back online · You have the latest offline version</span>
@@ -111,7 +110,7 @@ export const PWAUpdateBanner: React.FC<PWAUpdateBannerProps> = ({
       role="status"
       className="bg-emerald-600 text-white border-b border-emerald-700 px-4 py-2"
     >
-      <div className="max-w-5xl mx-auto flex items-center justify-between gap-3">
+      <div className="max-w-6xl mx-auto flex items-center justify-between gap-3">
         <div className="flex items-center gap-2 min-w-0 text-xs font-medium">
           <CheckCircle2 className="w-4 h-4 shrink-0" />
           <span className="truncate">

@@ -10,6 +10,7 @@ export function usePWAInstall() {
   const [isInstalled, setIsInstalled] = useState(false);
   const [isIOS, setIsIOS] = useState(false);
   const [isAndroid, setIsAndroid] = useState(false);
+  const [isMacSafari, setIsMacSafari] = useState(false);
 
   useEffect(() => {
     const isStandalone =
@@ -18,8 +19,12 @@ export function usePWAInstall() {
     setIsInstalled(isStandalone);
 
     const ua = window.navigator.userAgent.toLowerCase();
-    setIsIOS(/iphone|ipad|ipod/.test(ua));
-    setIsAndroid(/android/.test(ua));
+    const ios = /iphone|ipad|ipod/.test(ua);
+    const android = /android/.test(ua);
+    const macSafari = /macintosh/.test(ua) && /safari/.test(ua) && !/chrome|crios|edg|firefox|fxios/.test(ua);
+    setIsIOS(ios);
+    setIsAndroid(android);
+    setIsMacSafari(macSafari);
 
     const handleBeforeInstallPrompt = (e: Event) => {
       e.preventDefault();
@@ -52,11 +57,15 @@ export function usePWAInstall() {
     return false;
   };
 
+  const isDesktop = !isIOS && !isAndroid;
+
   return {
     isInstallable: !!deferredPrompt,
     isInstalled,
     isIOS,
     isAndroid,
+    isDesktop,
+    isMacSafari,
     install,
   };
 }

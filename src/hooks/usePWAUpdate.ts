@@ -3,6 +3,28 @@ import {useRegisterSW} from 'virtual:pwa-register/react';
 
 export type ReconnectCheckState = 'idle' | 'checking' | 'up-to-date';
 
+const PENDING_UPDATE_KEY = 'gridlock_xo_pending_update';
+
+function readPendingFlag(): boolean {
+  try {
+    return localStorage.getItem(PENDING_UPDATE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function writePendingFlag(pending: boolean) {
+  try {
+    if (pending) {
+      localStorage.setItem(PENDING_UPDATE_KEY, '1');
+    } else {
+      localStorage.removeItem(PENDING_UPDATE_KEY);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 export function usePWAUpdate() {
   const registrationRef = useRef<ServiceWorkerRegistration | null>(null);
   const wasOfflineRef = useRef<boolean>(
@@ -11,20 +33,34 @@ export function usePWAUpdate() {
   const [isChecking, setIsChecking] = useState(false);
   const [checkMessage, setCheckMessage] = useState<string | null>(null);
   const [reconnectState, setReconnectState] = useState<ReconnectCheckState>('idle');
+  const [snoozedThisOpen, setSnoozedThisOpen] = useState(false);
+  const [waitingFound, setWaitingFound] = useState(readPendingFlag);
 
   const {
     offlineReady: [offlineReady, setOfflineReady],
-    needRefresh: [needRefresh, setNeedRefresh],
+    needRefresh: [swNeedRefresh, setSwNeedRefresh],
     updateServiceWorker,
   } = useRegisterSW({
+    onNeedRefresh() {
+      writePendingFlag(true);
+      setWaitingFound(true);
+    },
     onRegisteredSW(_swUrl, registration) {
       if (!registration) return;
       registrationRef.current = registration;
       if (registration.waiting) {
-        setNeedRefresh(true);
+        writePendingFlag(true);
+        setWaitingFound(true);
+        setSwNeedRefresh(true);
+      } else {
+        writePendingFlag(false);
+        setWaitingFound(false);
       }
     },
   });
+
+  const updateAvailable = swNeedRefresh || waitingFound;
+  const showUpdateReminder = updateAvailable && !snoozedThisOpen;
 
   const resolveRegistration = useCallback(async (): Promise<ServiceWorkerRegistration | null> => {
     if (registrationRef.current) return registrationRef.current;
@@ -37,6 +73,59 @@ export function usePWAUpdate() {
     }
     return null;
   }, []);
+
+  // Inspect existing waiting worker on every app open & clear pending flag once controller updates
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+
+    let cancelled = false;
+
+    const inspectWaitingWorker = async () => {
+      try {
+        const reg = await navigator.serviceWorker.getRegistration();
+        if (cancelled) return;
+        if (!reg) {
+          writePendingFlag(false);
+          setWaitingFound(false);
+          return;
+        }
+        registrationRef.current = reg;
+        if (reg.waiting) {
+          writePendingFlag(true);
+          setWaitingFound(true);
+          setSwNeedRefresh(true);
+        } else {
+          writePendingFlag(false);
+          setWaitingFound(false);
+        }
+        if (navigator.onLine) {
+          await reg.update().catch(() => {});
+          if (!cancelled && reg.waiting) {
+            writePendingFlag(true);
+            setWaitingFound(true);
+            setSwNeedRefresh(true);
+          }
+        }
+      } catch {
+        // Ignore service worker inspection errors
+      }
+    };
+
+    const handleControllerChange = () => {
+      writePendingFlag(false);
+      setWaitingFound(false);
+      setSwNeedRefresh(false);
+      setSnoozedThisOpen(false);
+    };
+
+    void inspectWaitingWorker();
+    navigator.serviceWorker.addEventListener('controllerchange', handleControllerChange);
+
+    return () => {
+      cancelled = true;
+      navigator.serviceWorker.removeEventListener('controllerchange', handleControllerChange);
+    };
+  }, [setSwNeedRefresh]);
 
   const runUpdateCheck = useCallback(
     async (fromReconnect = false): Promise<boolean> => {
@@ -65,7 +154,10 @@ export function usePWAUpdate() {
         }
 
         if (reg.waiting) {
-          setNeedRefresh(true);
+          writePendingFlag(true);
+          setWaitingFound(true);
+          setSwNeedRefresh(true);
+          setSnoozedThisOpen(false);
           setReconnectState('idle');
           if (!fromReconnect) {
             setCheckMessage('New update ready to install.');
@@ -75,7 +167,6 @@ export function usePWAUpdate() {
 
         await reg.update();
 
-        // Wait briefly if a new worker just started installing so we can report accurately
         const incoming = reg.installing;
         if (incoming) {
           await new Promise<void>((resolve) => {
@@ -92,7 +183,10 @@ export function usePWAUpdate() {
         }
 
         if (reg.waiting) {
-          setNeedRefresh(true);
+          writePendingFlag(true);
+          setWaitingFound(true);
+          setSwNeedRefresh(true);
+          setSnoozedThisOpen(false);
           setReconnectState('idle');
           if (!fromReconnect) {
             setCheckMessage('New update downloaded and ready for offline play.');
@@ -119,12 +213,11 @@ export function usePWAUpdate() {
         }
       }
     },
-    [resolveRegistration, setNeedRefresh]
+    [resolveRegistration, setSwNeedRefresh]
   );
 
   const checkForUpdates = useCallback(() => runUpdateCheck(false), [runUpdateCheck]);
 
-  // Clear temporary "up-to-date" reconnect banner after a short pause
   useEffect(() => {
     if (reconnectState !== 'up-to-date') return;
     const timer = window.setTimeout(() => {
@@ -133,7 +226,6 @@ export function usePWAUpdate() {
     return () => window.clearTimeout(timer);
   }, [reconnectState]);
 
-  // Automatically check for updates when returning online, waking/focusing the app, or periodically
   useEffect(() => {
     let reconnectTimer: number | null = null;
 
@@ -148,7 +240,6 @@ export function usePWAUpdate() {
       if (reconnectTimer !== null) {
         window.clearTimeout(reconnectTimer);
       }
-      // Brief delay lets Android DNS/TLS settle after reconnecting
       reconnectTimer = window.setTimeout(() => {
         runUpdateCheck(cameBackOnline).catch(() => {});
       }, 750);
@@ -184,12 +275,19 @@ export function usePWAUpdate() {
   }, [runUpdateCheck]);
 
   const applyUpdate = useCallback(async () => {
+    writePendingFlag(false);
+    setWaitingFound(false);
     await updateServiceWorker(true);
   }, [updateServiceWorker]);
 
-  const dismissUpdate = useCallback(() => {
-    setNeedRefresh(false);
-  }, [setNeedRefresh]);
+  // Snooze reminder only for the current app open; next time user opens the app it reminds again
+  const dismissUpdateForNow = useCallback(() => {
+    setSnoozedThisOpen(true);
+  }, []);
+
+  const triggerOpenReminder = useCallback(() => {
+    setSnoozedThisOpen(false);
+  }, []);
 
   const dismissOfflineReady = useCallback(() => {
     setOfflineReady(false);
@@ -201,13 +299,15 @@ export function usePWAUpdate() {
 
   return {
     offlineReady,
-    needRefresh,
+    needRefresh: updateAvailable,
+    showUpdateReminder,
     isChecking,
     checkMessage,
     reconnectState,
     checkForUpdates,
     applyUpdate,
-    dismissUpdate,
+    dismissUpdate: dismissUpdateForNow,
+    triggerOpenReminder,
     dismissOfflineReady,
     dismissReconnectState,
   };

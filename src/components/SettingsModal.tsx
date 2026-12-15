@@ -1,4 +1,4 @@
-import React, {useState} from 'react';
+import React, {useEffect, useState} from 'react';
 import {Check, Download, Monitor, Moon, RefreshCw, RotateCcw, Smartphone, Sun, Trash2, X} from 'lucide-react';
 import {useOnlineStatus} from '../hooks/useOnlineStatus';
 import {usePWAInstall} from '../hooks/usePWAInstall';
@@ -70,9 +70,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onRestoreDefaults,
   onClose,
 }) => {
-  const {isInstallable, isInstalled, isIOS, install} = usePWAInstall();
+  const {isInstallable, isInstalled, isIOS, isDesktop, isMacSafari, install} = usePWAInstall();
   const isOnline = useOnlineStatus();
   const [showReinstallHelp, setShowReinstallHelp] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
 
   if (!open) return null;
 
@@ -200,7 +211,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             />
             <ToggleRow
               label="Vibration Feedback"
-              description="Subtle haptic pulse when placing marks on Android"
+              description="Subtle haptic pulse when placing marks on supported devices"
               checked={prefs.hapticsEnabled}
               onChange={(v) => onUpdatePrefs({hapticsEnabled: v})}
             />
@@ -329,7 +340,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </>
                   ) : (
                     <>
-                      <Smartphone className="w-3.5 h-3.5 shrink-0" />
+                      {isDesktop ? <Monitor className="w-3.5 h-3.5 shrink-0" /> : <Smartphone className="w-3.5 h-3.5 shrink-0" />}
                       <span>Reinstall Guide</span>
                     </>
                   )}
@@ -348,6 +359,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <p>
                       To reinstall on iPhone/iPad: remove the old icon if needed, open the site in <strong>Safari</strong>, tap <strong>Share</strong>, and tap <strong>Add to Home Screen</strong>.
                     </p>
+                  ) : isDesktop ? (
+                    isMacSafari ? (
+                      <p>
+                        To install on macOS: open <strong>File → Add to Dock...</strong> in Safari. Updating via <strong>Check for Updates</strong> refreshes the app in-place while keeping your scores.
+                      </p>
+                    ) : (
+                      <p>
+                        To install on desktop: click the <strong>Install icon</strong> in the Chrome or Edge address bar (or menu → <strong>Install Gridlock XO</strong>). Updating via <strong>Check for Updates</strong> refreshes the app in-place while keeping your scores.
+                      </p>
+                    )
                   ) : (
                     <p>
                       To reinstall on Android: tap Chrome&apos;s <strong>three-dot menu</strong> → <strong>Install app</strong> (or <strong>Add to Home screen</strong>). Updating via <strong>Check for Updates</strong> refreshes the installed app in-place while keeping your scores.

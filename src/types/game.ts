@@ -49,6 +49,7 @@ export interface MatchPreferences {
 export interface ConnectionStatus {
   state: 'disconnected' | 'connecting' | 'connected' | 'error';
   deviceName?: string;
+  transportLabel?: string;
   errorMessage?: string;
   localSymbol: Player;
 }

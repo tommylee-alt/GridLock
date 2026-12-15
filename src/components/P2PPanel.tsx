@@ -117,10 +117,10 @@ export const P2PPanel: React.FC<P2PPanelProps> = ({
       <div className="flex items-start justify-between gap-2">
         <div>
           <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
-            Two-Phone Direct Link
+            Two-Device Direct Link
           </h3>
           <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5 leading-relaxed">
-            Share a QR code, 1-tap join link, or short code. Works offline over hotspot, Wi-Fi, or Bluetooth tethering.
+            Share a QR code, 1-tap join link, or short code between desktop and mobile over Wi-Fi, hotspot, or tethering.
           </p>
         </div>
         {(offerCode || answerCode) && (
@@ -188,7 +188,7 @@ export const P2PPanel: React.FC<P2PPanelProps> = ({
             </button>
           ) : (
             <div className="space-y-3">
-              {showQr && <QrCodeBox value={buildJoinUrl(offerCode)} label="Scan with friend's camera" />}
+              {showQr && <QrCodeBox value={buildJoinUrl(offerCode)} label="Scan QR or share link above" />}
 
               <div className="rounded-xl bg-slate-100 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 p-3 space-y-2">
                 <div className="flex items-center justify-between gap-2">

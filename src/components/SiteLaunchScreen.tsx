@@ -1,0 +1,221 @@
+import React from 'react';
+import {ArrowRight, Bluetooth, Globe, Settings, Smartphone, Users, Zap} from 'lucide-react';
+import {PWAInstallButton} from './PWAInstallButton';
+
+interface SiteLaunchScreenProps {
+  hasPendingInvite: boolean;
+  updateAvailable: boolean;
+  onOpenApp: () => void;
+  onOpenSettings: () => void;
+}
+
+export const SiteLaunchScreen: React.FC<SiteLaunchScreenProps> = ({
+  hasPendingInvite,
+  updateAvailable,
+  onOpenApp,
+  onOpenSettings,
+}) => {
+  return (
+    <div className="min-h-dvh flex flex-col bg-[#F4F5F7] dark:bg-[#090E1A] text-slate-900 dark:text-slate-100 transition-colors">
+      {/* Top Bar Contract: Brand wordmark + 4 clean links + 1 primary action */}
+      <header className="sticky top-0 z-30 h-14 bg-white/85 dark:bg-slate-900/85 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800/80">
+        <div className="max-w-6xl mx-auto h-full px-4 sm:px-6 flex items-center justify-between gap-4 lg:gap-8">
+          <span className="font-display text-lg font-extrabold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0">
+            Gridlock XO
+          </span>
+
+          <nav aria-label="Site sections" className="hidden md:flex items-center gap-6 text-xs font-medium text-slate-600 dark:text-slate-300">
+            <a href="#modes" className="hover:text-slate-900 dark:hover:text-white transition-colors whitespace-nowrap shrink-0">
+              Game Modes
+            </a>
+            <a href="#rules" className="hover:text-slate-900 dark:hover:text-white transition-colors whitespace-nowrap shrink-0">
+              Classic &amp; Bolt
+            </a>
+            <a href="#multiplayer" className="hover:text-slate-900 dark:hover:text-white transition-colors whitespace-nowrap shrink-0">
+              Multiplayer
+            </a>
+            <a href="#offline" className="hover:text-slate-900 dark:hover:text-white transition-colors whitespace-nowrap shrink-0">
+              Offline &amp; Updates
+            </a>
+          </nav>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={onOpenSettings}
+              aria-label={updateAvailable ? 'Open settings (update available)' : 'Open settings'}
+              className="relative min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
+            >
+              <Settings className="w-4.5 h-4.5" />
+              {updateAvailable && (
+                <span
+                  className="absolute top-2 right-2 w-2 h-2 rounded-full bg-sky-500"
+                  aria-hidden="true"
+                />
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={onOpenApp}
+              className="min-h-[40px] px-4 py-2 rounded-xl bg-slate-900 text-white dark:bg-white dark:text-slate-900 text-xs font-semibold flex items-center gap-1.5 hover:opacity-90 active:scale-[0.98] transition whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <span>Open App</span>
+              <ArrowRight className="w-3.5 h-3.5 shrink-0" />
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-10 lg:py-16 space-y-14">
+        {/* Hero Split */}
+        <section className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-stretch">
+          <div className="lg:col-span-7 flex flex-col justify-center space-y-6">
+            <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+              Desktop &amp; Android · Works Offline · Classic 3×3 &amp; Bolt 3-Piece
+            </p>
+
+            <h1
+              className="font-display font-extrabold tracking-tight text-slate-900 dark:text-white leading-[1.08]"
+              style={{fontSize: 'clamp(2.25rem, 4.2vw, 3.6rem)', textWrap: 'balance'}}
+            >
+              Tic-Tac-Toe built for offline play, Bluetooth, and instant Player ID matches.
+            </h1>
+
+            <p className="text-base text-slate-600 dark:text-slate-300 leading-relaxed max-w-xl">
+              {hasPendingInvite
+                ? 'You received a match invite link. Tap Open App below to launch Gridlock XO and connect straight into the game.'
+                : 'Play against three tiers of AI, pass one screen with a friend, challenge anyone online by Player ID, or link nearby devices over Bluetooth.'}
+            </p>
+
+            <div className="flex flex-wrap items-center gap-3 pt-1">
+              <button
+                type="button"
+                onClick={onOpenApp}
+                className="min-h-[48px] px-7 py-3 rounded-xl bg-slate-900 text-white dark:bg-white dark:text-slate-900 text-sm font-bold flex items-center gap-2 shadow-sm hover:opacity-90 active:scale-[0.98] transition whitespace-nowrap cursor-pointer"
+              >
+                <span>Open App</span>
+                <ArrowRight className="w-4 h-4 shrink-0" />
+              </button>
+
+              <PWAInstallButton />
+            </div>
+
+            {updateAvailable && (
+              <p className="text-xs text-sky-700 dark:text-sky-400 font-medium">
+                An app update is downloaded and ready. Open Settings or open the app to install it whenever you like.
+              </p>
+            )}
+          </div>
+
+          {/* Right Visual: Clean inline SVG 3x3 Board Preview */}
+          <div className="lg:col-span-5 flex items-center justify-center">
+            <div className="w-full max-w-[360px] lg:h-full lg:max-w-none flex items-center justify-center rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 sm:p-8 shadow-xs">
+              <svg
+                viewBox="0 0 300 300"
+                className="w-full max-w-[280px] aspect-square"
+                role="img"
+                aria-label="Preview of Gridlock XO 3x3 Tic-Tac-Toe board"
+              >
+                {/* Grid lines */}
+                <line x1="100" y1="16" x2="100" y2="284" stroke="currentColor" strokeWidth="3" className="text-slate-200 dark:text-slate-700" strokeLinecap="round" />
+                <line x1="200" y1="16" x2="200" y2="284" stroke="currentColor" strokeWidth="3" className="text-slate-200 dark:text-slate-700" strokeLinecap="round" />
+                <line x1="16" y1="100" x2="284" y2="100" stroke="currentColor" strokeWidth="3" className="text-slate-200 dark:text-slate-700" strokeLinecap="round" />
+                <line x1="16" y1="200" x2="284" y2="200" stroke="currentColor" strokeWidth="3" className="text-slate-200 dark:text-slate-700" strokeLinecap="round" />
+
+                {/* X marks on diagonal (0, 4, 8) */}
+                {[
+                  {cx: 50, cy: 50},
+                  {cx: 150, cy: 150},
+                  {cx: 250, cy: 250},
+                ].map((pt, idx) => (
+                  <g key={idx} stroke="#0284C7" strokeWidth="10" strokeLinecap="round">
+                    <line x1={pt.cx - 22} y1={pt.cy - 22} x2={pt.cx + 22} y2={pt.cy + 22} />
+                    <line x1={pt.cx + 22} y1={pt.cy - 22} x2={pt.cx - 22} y2={pt.cy + 22} />
+                  </g>
+                ))}
+
+                {/* O marks (2, 6) */}
+                {[
+                  {cx: 250, cy: 50},
+                  {cx: 50, cy: 250},
+                ].map((pt, idx) => (
+                  <circle
+                    key={idx}
+                    cx={pt.cx}
+                    cy={pt.cy}
+                    r="23"
+                    fill="none"
+                    stroke="#F43F5E"
+                    strokeWidth="10"
+                  />
+                ))}
+
+                {/* Winning strike line */}
+                <line x1="24" y1="24" x2="276" y2="276" stroke="#0284C7" strokeWidth="8" strokeLinecap="round" opacity="0.85" />
+              </svg>
+            </div>
+          </div>
+        </section>
+
+        {/* Capabilities Grid */}
+        <section id="modes" className="border-t border-slate-200/80 dark:border-slate-800 pt-10 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
+          <div id="rules" className="space-y-2">
+            <div className="flex items-center gap-2 text-slate-900 dark:text-white font-display font-bold text-base">
+              <Zap className="w-4 h-4 text-amber-500 shrink-0" />
+              <span>01. Classic &amp; Bolt 3-Piece</span>
+            </div>
+            <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+              Play traditional 3×3 or switch to Bolt 3-Piece where your oldest mark clears on move four—zero draws.
+            </p>
+          </div>
+
+          <div id="multiplayer" className="space-y-2">
+            <div className="flex items-center gap-2 text-slate-900 dark:text-white font-display font-bold text-base">
+              <Globe className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
+              <span>02. Online Player IDs</span>
+            </div>
+            <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+              Share your short XO-XXXX Player ID or invite link to challenge friends live across desktop and mobile.
+            </p>
+          </div>
+
+          <div className="space-y-2">
+            <div className="flex items-center gap-2 text-slate-900 dark:text-white font-display font-bold text-base">
+              <Bluetooth className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
+              <span>03. Bluetooth &amp; Direct Link</span>
+            </div>
+            <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+              Pair offline with device Bluetooth (Android APK &amp; Desktop SPP) or connect two screens via QR and short codes.
+            </p>
+          </div>
+
+          <div id="offline" className="space-y-2">
+            <div className="flex items-center gap-2 text-slate-900 dark:text-white font-display font-bold text-base">
+              <Smartphone className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              <span>04. Installable &amp; Self-Paced Updates</span>
+            </div>
+            <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+              Install on Android or Desktop for full offline play. Update whenever you want, with gentle reminders on reopen.
+            </p>
+          </div>
+        </section>
+      </main>
+
+      <footer className="border-t border-slate-200/80 dark:border-slate-800 py-5 px-4 sm:px-6">
+        <div className="max-w-6xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-500 dark:text-slate-400">
+          <div className="flex items-center gap-2">
+            <Users className="w-3.5 h-3.5 shrink-0" />
+            <span>Gridlock XO · Solo AI, Local Pass &amp; Play, Online ID, Bluetooth &amp; Direct Link</span>
+          </div>
+          <button
+            type="button"
+            onClick={onOpenApp}
+            className="font-semibold text-slate-900 dark:text-white hover:underline cursor-pointer"
+          >
+            Open App
+          </button>
+        </div>
+      </footer>
+    </div>
+  );
+};

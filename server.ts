@@ -151,7 +151,17 @@ function applyCacheHeaders(res: Response, filePath: string) {
 }
 
 function attachMultiplayerServer(httpServer: http.Server) {
-  const wss = new WebSocketServer({server: httpServer, path: '/ws'});
+  const wss = new WebSocketServer({noServer: true});
+
+  httpServer.on('upgrade', (request, socket, head) => {
+    const pathname = new URL(request.url || '/', 'http://localhost').pathname;
+    if (pathname === '/ws') {
+      wss.handleUpgrade(request, socket, head, (ws) => {
+        wss.emit('connection', ws, request);
+      });
+    }
+  });
+
   const clients = new Map<string, ClientConn>();
   const rooms = new Map<string, ServerRoom>();
   // pendingInvites: targetId -> { fromId, variant }
@@ -457,7 +467,12 @@ async function startServer() {
   if (!isProd) {
     const {createServer: createViteServer} = await import('vite');
     const vite = await createViteServer({
-      server: {middlewareMode: true, hmr: false},
+      server: {
+        middlewareMode: true,
+        hmr: false,
+        ws: {server: httpServer},
+        allowedHosts: true,
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
