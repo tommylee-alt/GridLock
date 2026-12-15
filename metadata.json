@@ -1,0 +1,6 @@
+{
+  "name": "Gridlock XO",
+  "description": "Installable offline Tic-Tac-Toe app with smart AI, Pass & Play, Web Bluetooth, and direct two-phone multiplayer.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
