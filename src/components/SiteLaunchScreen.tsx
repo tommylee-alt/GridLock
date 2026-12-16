@@ -2,6 +2,7 @@ import React from 'react';
 import {
   ArrowRight,
   Bluetooth,
+  Download,
   Globe,
   MessageSquare,
   Settings,
@@ -10,27 +11,32 @@ import {
   Users,
   Zap,
 } from 'lucide-react';
+import {APP_VERSION} from '../utils/version';
 import {FeedbackForm} from './FeedbackModal';
 import {PWAInstallButton} from './PWAInstallButton';
 
 interface SiteLaunchScreenProps {
   hasPendingInvite: boolean;
+  incomingChallengeCount?: number;
   updateAvailable: boolean;
   feedbackEnabled?: boolean;
   playerId: string;
   username: string;
   onOpenApp: () => void;
   onOpenSettings: () => void;
+  onOpenApkDownload: () => void;
 }
 
 export const SiteLaunchScreen: React.FC<SiteLaunchScreenProps> = ({
   hasPendingInvite,
+  incomingChallengeCount = 0,
   updateAvailable,
   feedbackEnabled = true,
   playerId,
   username,
   onOpenApp,
   onOpenSettings,
+  onOpenApkDownload,
 }) => {
   return (
     <div className="min-h-dvh flex flex-col bg-[#F4F5F7] dark:bg-[#090E1A] text-slate-900 dark:text-slate-100 transition-colors">
@@ -78,22 +84,23 @@ export const SiteLaunchScreen: React.FC<SiteLaunchScreenProps> = ({
               type="button"
               onClick={onOpenSettings}
               aria-label={updateAvailable ? 'Open settings (update available)' : 'Open settings'}
-              className="relative min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
+              className={`min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 transition cursor-pointer ${
+                updateAvailable ? 'ring-2 ring-sky-500/70 bg-sky-500/10 text-sky-700 dark:text-sky-300' : ''
+              }`}
             >
-              <Settings className="w-4.5 h-4.5" />
-              {updateAvailable && (
-                <span
-                  className="absolute top-2 right-2 w-2 h-2 rounded-full bg-sky-500"
-                  aria-hidden="true"
-                />
-              )}
+              <Settings className="w-5 h-5" />
             </button>
             <button
               type="button"
               onClick={onOpenApp}
-              className="min-h-[40px] px-4 py-2 rounded-xl bg-slate-900 text-white dark:bg-white dark:text-slate-900 text-xs font-semibold flex items-center gap-1.5 hover:opacity-90 active:scale-[0.98] transition whitespace-nowrap shrink-0 cursor-pointer"
+              className="min-h-[44px] px-4 py-2 rounded-xl bg-slate-900 text-white dark:bg-white dark:text-slate-900 text-xs font-semibold flex items-center gap-1.5 hover:opacity-90 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 transition whitespace-nowrap shrink-0 cursor-pointer"
             >
               <span>Open App</span>
+              {incomingChallengeCount > 0 && (
+                <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-md bg-sky-500 text-white text-[10px] font-bold font-mono-tabular">
+                  {incomingChallengeCount}
+                </span>
+              )}
               <ArrowRight className="w-3.5 h-3.5 shrink-0" />
             </button>
           </div>
@@ -104,38 +111,56 @@ export const SiteLaunchScreen: React.FC<SiteLaunchScreenProps> = ({
         {/* Hero Split */}
         <section className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-stretch">
           <div className="lg:col-span-7 flex flex-col justify-center space-y-6">
-            <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-              Desktop &amp; Android · Works Offline · Classic 3×3 &amp; Bolt 3-Piece
+            <p className="text-xs font-medium text-slate-600 dark:text-slate-400">
+              Desktop &amp; Android · Works Offline · Classic 3×3 &amp; Bolt 3-Piece · v{APP_VERSION}
             </p>
 
-            <h1
-              className="font-display font-extrabold tracking-tight text-slate-900 dark:text-white leading-[1.08]"
-              style={{fontSize: 'clamp(2.25rem, 4.2vw, 3.6rem)', textWrap: 'balance'}}
-            >
-              Tic-Tac-Toe built for offline play, Bluetooth, and ranked Player ID matches.
+            <h1 className="font-display text-[clamp(2.15rem,4.2vw,3.5rem)] text-balance font-extrabold tracking-tight text-slate-900 dark:text-white leading-[1.08]">
+              Tic-Tac-Toe built for offline play, device Bluetooth, and ranked Player ID matches.
             </h1>
 
             <p className="text-base text-slate-600 dark:text-slate-300 leading-relaxed max-w-xl">
               {hasPendingInvite
                 ? 'You received a match invite link. Tap Open App below to launch Gridlock XO and connect straight into the game.'
-                : 'Play four tiers of customizable AI, claim your unique username ID on first install, climb live rankings and win streaks, or link nearby devices over Bluetooth.'}
+                : 'Play four tiers of customizable AI, lock your unique Player ID on first install, climb live rankings and win streaks, or pair nearby Android devices over device Bluetooth.'}
             </p>
 
             <div className="flex flex-wrap items-center gap-3 pt-1">
               <button
                 type="button"
                 onClick={onOpenApp}
-                className="min-h-[48px] px-7 py-3 rounded-xl bg-slate-900 text-white dark:bg-white dark:text-slate-900 text-sm font-bold flex items-center gap-2 shadow-sm hover:opacity-90 active:scale-[0.98] transition whitespace-nowrap cursor-pointer"
+                className="min-h-[48px] px-7 py-3 rounded-xl bg-slate-900 text-white dark:bg-white dark:text-slate-900 text-sm font-bold flex items-center gap-2 shadow-sm hover:opacity-90 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 transition whitespace-nowrap cursor-pointer"
               >
                 <span>Open App</span>
+                {incomingChallengeCount > 0 && (
+                  <span className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-md bg-sky-500 text-white text-xs font-bold font-mono-tabular">
+                    {incomingChallengeCount}
+                  </span>
+                )}
                 <ArrowRight className="w-4 h-4 shrink-0" />
               </button>
 
-              <PWAInstallButton />
+              <button
+                type="button"
+                onClick={onOpenApkDownload}
+                className="min-h-[48px] px-5 py-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-sm font-semibold flex items-center gap-2 hover:bg-slate-50 dark:hover:bg-slate-800 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 transition whitespace-nowrap cursor-pointer"
+              >
+                <Download className="w-4 h-4 shrink-0 text-sky-600 dark:text-sky-400" />
+                <span>Download APK</span>
+              </button>
+
+              <PWAInstallButton alwaysShow label="Install" />
+            </div>
+
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600 dark:text-slate-400">
+              <span>
+                Your ID: <strong className="font-mono-tabular text-slate-900 dark:text-white">{playerId}</strong>
+              </span>
+              <span>Install the Android APK at your own pace — browser play always stays ready.</span>
             </div>
 
             {updateAvailable && (
-              <p className="text-xs text-sky-700 dark:text-sky-400 font-medium">
+              <p className="text-xs text-sky-700 dark:text-sky-300 font-medium">
                 An app update is downloaded and ready. Open Settings or open the app to install it whenever you like.
               </p>
             )}
@@ -215,10 +240,10 @@ export const SiteLaunchScreen: React.FC<SiteLaunchScreenProps> = ({
           <div className="space-y-2">
             <div className="flex items-center gap-2 text-slate-900 dark:text-white font-display font-bold text-base">
               <Bluetooth className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
-              <span>03. Bluetooth &amp; Direct Link</span>
+              <span>03. Device Bluetooth &amp; Direct Link</span>
             </div>
             <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
-              Pair offline with device Bluetooth (Android APK &amp; Desktop SPP) or link two screens via QR and short codes.
+              Pair nearby phones directly via Android device Bluetooth in the APK, or connect any browser via QR, Direct Link, or Online ID.
             </p>
           </div>
 
@@ -275,6 +300,13 @@ export const SiteLaunchScreen: React.FC<SiteLaunchScreenProps> = ({
             <span>Gridlock XO · Solo AI, Local Pass &amp; Play, Online ID, Bluetooth &amp; Direct Link</span>
           </div>
           <div className="flex items-center gap-4">
+            <button
+              type="button"
+              onClick={onOpenApkDownload}
+              className="hover:text-slate-900 dark:hover:text-white transition cursor-pointer"
+            >
+              Android APK
+            </button>
             {feedbackEnabled && (
               <a href="#feedback" className="hover:text-slate-900 dark:hover:text-white transition">
                 Send Feedback

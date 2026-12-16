@@ -1,7 +1,9 @@
 import {
   collection,
+  deleteDoc,
   doc,
   getDoc,
+  getDocs,
   limit,
   onSnapshot,
   orderBy,
@@ -9,6 +11,7 @@ import {
   serverTimestamp,
   setDoc,
   updateDoc,
+  where,
   writeBatch,
   type Unsubscribe,
 } from 'firebase/firestore';
@@ -16,12 +19,24 @@ import {auth, db, handleFirestoreError, OperationType} from '../firebase';
 import type {
   AIDifficulty,
   FeedbackCategory,
+  FeedbackEntryRecord,
   FeedbackPlatform,
   FeedbackSource,
+  FeedbackStatus,
+  FirestoreMatchRequest,
   GameMode,
+  MatchRequestStatus,
   PlayerProfileRecord,
+  RuleVariant,
+  UserMatchRecord,
 } from '../types/game';
 import {generatePlayerId} from './storageMigration';
+import {APP_VERSION} from './version';
+
+const USERS_COLLECTION = 'users';
+const LEGACY_PLAYERS_COLLECTION = 'players';
+const USERNAMES_COLLECTION = 'usernames';
+const FEEDBACKS_COLLECTION = 'feedbacks';
 
 export function toUsernameSlug(raw: string): string {
   return raw
@@ -71,7 +86,7 @@ export function getRankTier(rankScore: number): {name: string; colorClass: strin
   return {name: 'Bronze', colorClass: 'text-orange-700 dark:text-orange-400'};
 }
 
-function docToPlayerRecord(data: Record<string, unknown>): PlayerProfileRecord {
+function docToUserRecord(data: Record<string, unknown>): PlayerProfileRecord {
   return {
     playerId: String(data.playerId || ''),
     username: String(data.username || 'Player'),
@@ -83,8 +98,87 @@ function docToPlayerRecord(data: Record<string, unknown>): PlayerProfileRecord {
     currentStreak: typeof data.currentStreak === 'number' ? data.currentStreak : 0,
     bestStreak: typeof data.bestStreak === 'number' ? data.bestStreak : 0,
     rankScore: typeof data.rankScore === 'number' ? data.rankScore : 1000,
+    lastMode: typeof data.lastMode === 'string' ? (data.lastMode as GameMode) : undefined,
+    appVersion: typeof data.appVersion === 'string' ? data.appVersion : undefined,
     ownerUid: typeof data.ownerUid === 'string' ? data.ownerUid : undefined,
   };
+}
+
+function toTimestampMs(val: unknown): number | undefined {
+  if (val && typeof val === 'object' && 'toMillis' in val && typeof (val as {toMillis: unknown}).toMillis === 'function') {
+    return (val as {toMillis: () => number}).toMillis();
+  }
+  return undefined;
+}
+
+function docToFeedbackRecord(id: string, data: Record<string, unknown>): FeedbackEntryRecord {
+  const rawStatus = data.status;
+  const status: FeedbackStatus =
+    rawStatus === 'reviewed' || rawStatus === 'resolved' ? rawStatus : 'open';
+  return {
+    id,
+    playerId: String(data.playerId || ''),
+    username: String(data.username || 'Player'),
+    category: (typeof data.category === 'string' ? data.category : 'general') as FeedbackCategory,
+    rating: typeof data.rating === 'number' ? data.rating : 5,
+    message: String(data.message || ''),
+    source: data.source === 'site' ? 'site' : 'app',
+    platform: (typeof data.platform === 'string' ? data.platform : 'desktop') as FeedbackPlatform,
+    appVersion: typeof data.appVersion === 'string' ? data.appVersion : undefined,
+    status,
+    adminNote: typeof data.adminNote === 'string' ? data.adminNote : undefined,
+    createdAtMs: toTimestampMs(data.createdAt),
+  };
+}
+
+async function migrateLegacyPlayerIfPresent(playerId: string): Promise<PlayerProfileRecord | null> {
+  if (!/^XO-[A-Z0-9]{4}$/.test(playerId)) return null;
+  const legacySnap = await getDoc(doc(db, LEGACY_PLAYERS_COLLECTION, playerId)).catch(() => null);
+  if (!legacySnap || !legacySnap.exists()) return null;
+
+  const legacyData = legacySnap.data() as Record<string, unknown>;
+  const record = docToUserRecord(legacyData);
+  const slug = record.usernameSlug || toUsernameSlug(record.username);
+  if (!slug) return null;
+
+  const batch = writeBatch(db);
+  const usernameRef = doc(db, USERNAMES_COLLECTION, slug);
+  const claimSnap = await getDoc(usernameRef).catch(() => null);
+  if (!claimSnap || !claimSnap.exists()) {
+    batch.set(usernameRef, {
+      usernameSlug: slug,
+      playerId,
+      createdAt: serverTimestamp(),
+    });
+  }
+
+  const userPayload: Record<string, unknown> = {
+    playerId,
+    username: record.username,
+    usernameSlug: slug,
+    wins: record.wins,
+    losses: record.losses,
+    draws: record.draws,
+    matchesPlayed: record.matchesPlayed,
+    currentStreak: record.currentStreak,
+    bestStreak: record.bestStreak,
+    rankScore: record.rankScore,
+    appVersion: APP_VERSION,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  if (auth.currentUser?.uid) {
+    userPayload.ownerUid = auth.currentUser.uid;
+  }
+
+  batch.set(doc(db, USERS_COLLECTION, playerId), userPayload);
+  await batch.commit().catch(() => {});
+
+  const migratedSnap = await getDoc(doc(db, USERS_COLLECTION, playerId)).catch(() => null);
+  if (migratedSnap?.exists()) {
+    return docToUserRecord(migratedSnap.data() as Record<string, unknown>);
+  }
+  return record;
 }
 
 export async function registerUniquePlayerProfile(
@@ -97,39 +191,44 @@ export async function registerUniquePlayerProfile(
   const username = rawUsername.trim().slice(0, 16);
   const slug = toUsernameSlug(username);
 
-  const usernameRef = doc(db, 'usernames', slug);
+  const usernameRef = doc(db, USERNAMES_COLLECTION, slug);
   let existingClaimSnap;
   try {
     existingClaimSnap = await getDoc(usernameRef);
   } catch (error) {
-    handleFirestoreError(error, OperationType.GET, `usernames/${slug}`);
+    handleFirestoreError(error, OperationType.GET, `${USERNAMES_COLLECTION}/${slug}`);
   }
 
   if (existingClaimSnap.exists()) {
     const claimedById = String(existingClaimSnap.data().playerId || '');
     if (preferredId && claimedById === preferredId) {
       try {
-        const existingProfileSnap = await getDoc(doc(db, 'players', preferredId));
-        if (existingProfileSnap.exists()) {
-          return docToPlayerRecord(existingProfileSnap.data() as Record<string, unknown>);
+        const existingUserSnap = await getDoc(doc(db, USERS_COLLECTION, preferredId));
+        if (existingUserSnap.exists()) {
+          return docToUserRecord(existingUserSnap.data() as Record<string, unknown>);
         }
+        const migrated = await migrateLegacyPlayerIfPresent(preferredId);
+        if (migrated) return migrated;
       } catch (error) {
-        handleFirestoreError(error, OperationType.GET, `players/${preferredId}`);
+        handleFirestoreError(error, OperationType.GET, `${USERS_COLLECTION}/${preferredId}`);
       }
     }
     throw new Error(`Username "${username}" is already taken. Please pick another.`);
   }
 
-  // Generate a collision-free XO-XXXX ID
+  // Generate a collision-free XO-XXXX ID across users & legacy players
   let playerId =
     preferredId && /^XO-[A-Z0-9]{4}$/.test(preferredId) ? preferredId : generatePlayerId();
   for (let attempt = 0; attempt < 6; attempt++) {
     try {
-      const idCheck = await getDoc(doc(db, 'players', playerId));
-      if (!idCheck.exists()) break;
+      const [userCheck, legacyCheck] = await Promise.all([
+        getDoc(doc(db, USERS_COLLECTION, playerId)),
+        getDoc(doc(db, LEGACY_PLAYERS_COLLECTION, playerId)).catch(() => null),
+      ]);
+      if (!userCheck.exists() && !legacyCheck?.exists()) break;
       playerId = generatePlayerId();
     } catch (error) {
-      handleFirestoreError(error, OperationType.GET, `players/${playerId}`);
+      handleFirestoreError(error, OperationType.GET, `${USERS_COLLECTION}/${playerId}`);
     }
   }
 
@@ -145,6 +244,7 @@ export async function registerUniquePlayerProfile(
     currentStreak: 0,
     bestStreak: 0,
     rankScore: 1000,
+    appVersion: APP_VERSION,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
@@ -158,12 +258,12 @@ export async function registerUniquePlayerProfile(
     playerId,
     createdAt: serverTimestamp(),
   });
-  batch.set(doc(db, 'players', playerId), profilePayload);
+  batch.set(doc(db, USERS_COLLECTION, playerId), profilePayload);
 
   try {
     await batch.commit();
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, `players/${playerId}`);
+    handleFirestoreError(error, OperationType.WRITE, `${USERS_COLLECTION}/${playerId}`);
   }
 
   return {
@@ -177,6 +277,7 @@ export async function registerUniquePlayerProfile(
     currentStreak: 0,
     bestStreak: 0,
     rankScore: 1000,
+    appVersion: APP_VERSION,
     ownerUid: uid,
   };
 }
@@ -191,30 +292,37 @@ export async function renamePlayerUsername(
   const username = newRawUsername.trim().slice(0, 16);
   const newSlug = toUsernameSlug(username);
 
-  const playerRef = doc(db, 'players', playerId);
-  let playerSnap;
+  const userRef = doc(db, USERS_COLLECTION, playerId);
+  let userSnap;
   try {
-    playerSnap = await getDoc(playerRef);
+    userSnap = await getDoc(userRef);
   } catch (error) {
-    handleFirestoreError(error, OperationType.GET, `players/${playerId}`);
+    handleFirestoreError(error, OperationType.GET, `${USERS_COLLECTION}/${playerId}`);
   }
 
-  if (!playerSnap.exists()) {
+  if (!userSnap.exists()) {
+    const migrated = await migrateLegacyPlayerIfPresent(playerId);
+    if (migrated) {
+      userSnap = await getDoc(userRef).catch(() => null);
+    }
+  }
+
+  if (!userSnap || !userSnap.exists()) {
     const created = await registerUniquePlayerProfile(username, playerId);
     return {username: created.username, usernameSlug: created.usernameSlug};
   }
 
-  const existingData = playerSnap.data();
+  const existingData = userSnap.data();
   if (existingData.usernameSlug === newSlug) {
     return {username, usernameSlug: newSlug};
   }
 
-  const usernameRef = doc(db, 'usernames', newSlug);
+  const usernameRef = doc(db, USERNAMES_COLLECTION, newSlug);
   let claimSnap;
   try {
     claimSnap = await getDoc(usernameRef);
   } catch (error) {
-    handleFirestoreError(error, OperationType.GET, `usernames/${newSlug}`);
+    handleFirestoreError(error, OperationType.GET, `${USERNAMES_COLLECTION}/${newSlug}`);
   }
 
   if (claimSnap.exists() && claimSnap.data().playerId !== playerId) {
@@ -229,7 +337,7 @@ export async function renamePlayerUsername(
       createdAt: serverTimestamp(),
     });
   }
-  batch.update(playerRef, {
+  batch.update(userRef, {
     username,
     usernameSlug: newSlug,
     updatedAt: serverTimestamp(),
@@ -238,7 +346,7 @@ export async function renamePlayerUsername(
   try {
     await batch.commit();
   } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, `players/${playerId}`);
+    handleFirestoreError(error, OperationType.UPDATE, `${USERS_COLLECTION}/${playerId}`);
   }
 
   return {username, usernameSlug: newSlug};
@@ -276,30 +384,39 @@ export async function syncMatchOutcomeToLeaderboard(params: {
   username: string;
   outcome: 'win' | 'loss' | 'draw';
   mode: GameMode;
+  variant?: RuleVariant;
   aiDifficulty?: AIDifficulty;
 }): Promise<PlayerProfileRecord | null> {
   if (!/^XO-[A-Z0-9]{4}$/.test(params.playerId)) return null;
   if (params.mode === 'local') return null;
 
-  const playerRef = doc(db, 'players', params.playerId);
+  const userRef = doc(db, USERS_COLLECTION, params.playerId);
   let snap;
   try {
-    snap = await getDoc(playerRef);
+    snap = await getDoc(userRef);
   } catch (error) {
-    handleFirestoreError(error, OperationType.GET, `players/${params.playerId}`);
+    handleFirestoreError(error, OperationType.GET, `${USERS_COLLECTION}/${params.playerId}`);
   }
 
   if (!snap.exists()) {
-    try {
-      await registerUniquePlayerProfile(params.username || `Player ${params.playerId.slice(3)}`, params.playerId);
-      snap = await getDoc(playerRef);
-    } catch {
-      return null;
+    const migrated = await migrateLegacyPlayerIfPresent(params.playerId);
+    if (migrated) {
+      snap = await getDoc(userRef).catch(() => null);
+    } else {
+      try {
+        await registerUniquePlayerProfile(
+          params.username || `Player ${params.playerId.slice(3)}`,
+          params.playerId
+        );
+        snap = await getDoc(userRef);
+      } catch {
+        return null;
+      }
     }
   }
 
-  if (!snap.exists()) return null;
-  const cur = docToPlayerRecord(snap.data() as Record<string, unknown>);
+  if (!snap || !snap.exists()) return null;
+  const cur = docToUserRecord(snap.data() as Record<string, unknown>);
   const nextStreak = params.outcome === 'win' ? cur.currentStreak + 1 : 0;
   const bestStreak = Math.max(cur.bestStreak, nextStreak);
   const delta = computeRankDelta(params.outcome, params.mode, nextStreak, params.aiDifficulty);
@@ -310,19 +427,39 @@ export async function syncMatchOutcomeToLeaderboard(params: {
   const nextDraws = cur.draws + (params.outcome === 'draw' ? 1 : 0);
   const nextMatchesPlayed = cur.matchesPlayed + 1;
 
+  const matchId = `m_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const matchPayload: Record<string, unknown> = {
+    playerId: params.playerId,
+    mode: params.mode,
+    variant: params.variant ?? 'classic',
+    outcome: params.outcome,
+    rankDelta: nextRankScore - cur.rankScore,
+    rankAfter: nextRankScore,
+    createdAt: serverTimestamp(),
+  };
+  if (params.mode === 'ai' && params.aiDifficulty) {
+    matchPayload.aiDifficulty = params.aiDifficulty;
+  }
+
+  const batch = writeBatch(db);
+  batch.update(userRef, {
+    wins: nextWins,
+    losses: nextLosses,
+    draws: nextDraws,
+    matchesPlayed: nextMatchesPlayed,
+    currentStreak: nextStreak,
+    bestStreak,
+    rankScore: nextRankScore,
+    lastMode: params.mode,
+    appVersion: APP_VERSION,
+    updatedAt: serverTimestamp(),
+  });
+  batch.set(doc(db, USERS_COLLECTION, params.playerId, 'matches', matchId), matchPayload);
+
   try {
-    await updateDoc(playerRef, {
-      wins: nextWins,
-      losses: nextLosses,
-      draws: nextDraws,
-      matchesPlayed: nextMatchesPlayed,
-      currentStreak: nextStreak,
-      bestStreak,
-      rankScore: nextRankScore,
-      updatedAt: serverTimestamp(),
-    });
+    await batch.commit();
   } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, `players/${params.playerId}`);
+    handleFirestoreError(error, OperationType.UPDATE, `${USERS_COLLECTION}/${params.playerId}`);
   }
 
   return {
@@ -334,17 +471,21 @@ export async function syncMatchOutcomeToLeaderboard(params: {
     currentStreak: nextStreak,
     bestStreak,
     rankScore: nextRankScore,
+    lastMode: params.mode,
+    appVersion: APP_VERSION,
   };
 }
 
 export async function fetchPlayerProfile(playerId: string): Promise<PlayerProfileRecord | null> {
   if (!/^XO-[A-Z0-9]{4}$/.test(playerId)) return null;
   try {
-    const snap = await getDoc(doc(db, 'players', playerId));
-    if (!snap.exists()) return null;
-    return docToPlayerRecord(snap.data() as Record<string, unknown>);
+    const snap = await getDoc(doc(db, USERS_COLLECTION, playerId));
+    if (snap.exists()) {
+      return docToUserRecord(snap.data() as Record<string, unknown>);
+    }
+    return await migrateLegacyPlayerIfPresent(playerId);
   } catch (error) {
-    handleFirestoreError(error, OperationType.GET, `players/${playerId}`);
+    handleFirestoreError(error, OperationType.GET, `${USERS_COLLECTION}/${playerId}`);
   }
 }
 
@@ -352,12 +493,48 @@ export function subscribeLeaderboard(
   onData: (players: PlayerProfileRecord[]) => void,
   onError: (err: unknown) => void
 ): Unsubscribe {
-  const path = 'players';
+  const path = USERS_COLLECTION;
   const q = query(collection(db, path), orderBy('rankScore', 'desc'), limit(50));
   return onSnapshot(
     q,
     (snapshot) => {
-      const list = snapshot.docs.map((d) => docToPlayerRecord(d.data() as Record<string, unknown>));
+      const list = snapshot.docs.map((d) => docToUserRecord(d.data() as Record<string, unknown>));
+      onData(list);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrapped) {
+        onError(wrapped);
+      }
+    }
+  );
+}
+
+export function subscribeUserMatchHistory(
+  playerId: string,
+  onData: (matches: UserMatchRecord[]) => void,
+  onError: (err: unknown) => void
+): Unsubscribe {
+  const path = `${USERS_COLLECTION}/${playerId}/matches`;
+  const q = query(collection(db, path), orderBy('createdAt', 'desc'), limit(25));
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const list: UserMatchRecord[] = snapshot.docs.map((d) => {
+        const data = d.data() as Record<string, unknown>;
+        return {
+          id: d.id,
+          playerId: String(data.playerId || playerId),
+          mode: (typeof data.mode === 'string' ? data.mode : 'ai') as UserMatchRecord['mode'],
+          variant: data.variant === 'bolt' ? 'bolt' : 'classic',
+          outcome: (typeof data.outcome === 'string' ? data.outcome : 'draw') as UserMatchRecord['outcome'],
+          aiDifficulty: typeof data.aiDifficulty === 'string' ? (data.aiDifficulty as AIDifficulty) : undefined,
+          rankDelta: typeof data.rankDelta === 'number' ? data.rankDelta : 0,
+          rankAfter: typeof data.rankAfter === 'number' ? data.rankAfter : 1000,
+          createdAtMs: toTimestampMs(data.createdAt),
+        };
+      });
       onData(list);
     },
     (error) => {
@@ -395,8 +572,10 @@ export async function submitFeedbackToDb(input: {
     message: cleanMsg,
     source: input.source,
     platform: detectFeedbackPlatform(),
-    appVersion: '2.1.0',
+    appVersion: APP_VERSION,
+    status: 'open',
     createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
   };
 
   if (auth.currentUser?.uid) {
@@ -404,10 +583,185 @@ export async function submitFeedbackToDb(input: {
   }
 
   try {
-    await setDoc(doc(db, 'feedback', feedbackId), payload);
+    await setDoc(doc(db, FEEDBACKS_COLLECTION, feedbackId), payload);
   } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, `feedback/${feedbackId}`);
+    handleFirestoreError(error, OperationType.CREATE, `${FEEDBACKS_COLLECTION}/${feedbackId}`);
   }
 
   return feedbackId;
+}
+
+export function subscribeAdminFeedbacks(
+  onData: (entries: FeedbackEntryRecord[]) => void,
+  onError: (err: unknown) => void
+): Unsubscribe {
+  const path = FEEDBACKS_COLLECTION;
+  const q = query(collection(db, path), orderBy('createdAt', 'desc'), limit(50));
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      onData(snapshot.docs.map((d) => docToFeedbackRecord(d.id, d.data() as Record<string, unknown>)));
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrapped) {
+        onError(wrapped);
+      }
+    }
+  );
+}
+
+export async function updateFeedbackTriageAdmin(
+  feedbackId: string,
+  status: FeedbackStatus,
+  adminNote?: string
+): Promise<void> {
+  const payload: Record<string, unknown> = {
+    status,
+    updatedAt: serverTimestamp(),
+  };
+  if (typeof adminNote === 'string') {
+    payload.adminNote = adminNote.trim().slice(0, 500);
+  }
+  try {
+    await updateDoc(doc(db, FEEDBACKS_COLLECTION, feedbackId), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `${FEEDBACKS_COLLECTION}/${feedbackId}`);
+  }
+}
+
+export async function deleteFeedbackAdmin(feedbackId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, FEEDBACKS_COLLECTION, feedbackId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `${FEEDBACKS_COLLECTION}/${feedbackId}`);
+  }
+}
+
+export const MATCH_REQUEST_TTL_MS = 120_000;
+
+export async function createMatchRequestDoc(input: {
+  requestId: string;
+  fromId: string;
+  fromName: string;
+  toId: string;
+  variant: RuleVariant;
+}): Promise<void> {
+  if (!/^XO-[A-Z0-9]{4}$/.test(input.fromId) || !/^XO-[A-Z0-9]{4}$/.test(input.toId)) return;
+  if (input.fromId === input.toId) return;
+
+  const cleanRequestId = input.requestId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
+  if (cleanRequestId.length < 4) return;
+
+  const cleanFromName = (input.fromName.trim() || 'Player').slice(0, 16);
+
+  try {
+    await setDoc(doc(db, USERS_COLLECTION, input.toId, 'requests', cleanRequestId), {
+      requestId: cleanRequestId,
+      fromId: input.fromId,
+      fromName: cleanFromName,
+      toId: input.toId,
+      variant: input.variant,
+      status: 'pending',
+      expiresAtMs: Date.now() + MATCH_REQUEST_TTL_MS,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Ignore silently if target hasn't synced to Firestore yet or offline; WS handles live delivery
+  }
+}
+
+export async function markMatchRequestHandled(
+  toId: string,
+  requestId: string,
+  status: Exclude<MatchRequestStatus, 'pending'>
+): Promise<void> {
+  if (!/^XO-[A-Z0-9]{4}$/.test(toId) || !requestId) return;
+  const reqRef = doc(db, USERS_COLLECTION, toId, 'requests', requestId);
+  try {
+    await updateDoc(reqRef, {
+      status,
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // May already be handled/deleted
+  }
+  try {
+    await deleteDoc(reqRef);
+  } catch {
+    // Cleanup best-effort
+  }
+}
+
+export async function cleanupStaleMatchRequests(playerId: string): Promise<void> {
+  if (!/^XO-[A-Z0-9]{4}$/.test(playerId)) return;
+  try {
+    const snap = await getDocs(
+      query(collection(db, USERS_COLLECTION, playerId, 'requests'), limit(25))
+    );
+    const now = Date.now();
+    await Promise.all(
+      snap.docs.map(async (d) => {
+        const data = d.data() as Record<string, unknown>;
+        const status = typeof data.status === 'string' ? data.status : 'pending';
+        const expiresAtMs = typeof data.expiresAtMs === 'number' ? data.expiresAtMs : 0;
+        if (status !== 'pending' || expiresAtMs <= now) {
+          if (status === 'pending') {
+            await markMatchRequestHandled(playerId, d.id, 'expired');
+          } else {
+            await deleteDoc(d.ref).catch(() => {});
+          }
+        }
+      })
+    );
+  } catch {
+    // Offline or non-critical
+  }
+}
+
+export function subscribeIncomingMatchRequests(
+  playerId: string,
+  onRequests: (requests: FirestoreMatchRequest[]) => void,
+  onError?: (err: unknown) => void
+): Unsubscribe {
+  if (!/^XO-[A-Z0-9]{4}$/.test(playerId)) {
+    return () => {};
+  }
+  const colRef = collection(db, USERS_COLLECTION, playerId, 'requests');
+  const q = query(colRef, where('status', '==', 'pending'), limit(20));
+
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const now = Date.now();
+      const active: FirestoreMatchRequest[] = [];
+
+      for (const d of snapshot.docs) {
+        const data = d.data() as Record<string, unknown>;
+        const expiresAtMs = typeof data.expiresAtMs === 'number' ? data.expiresAtMs : 0;
+        if (expiresAtMs <= now) {
+          void markMatchRequestHandled(playerId, d.id, 'expired');
+          continue;
+        }
+        active.push({
+          requestId: String(data.requestId || d.id),
+          fromId: String(data.fromId || ''),
+          fromName: String(data.fromName || 'Player'),
+          toId: String(data.toId || playerId),
+          variant: data.variant === 'bolt' ? 'bolt' : 'classic',
+          status: 'pending',
+          expiresAtMs,
+          createdAtMs: toTimestampMs(data.createdAt),
+        });
+      }
+
+      active.sort((a, b) => b.expiresAtMs - a.expiresAtMs);
+      onRequests(active);
+    },
+    (error) => {
+      if (onError) onError(error);
+    }
+  );
 }

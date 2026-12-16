@@ -1,5 +1,6 @@
 import {useCallback, useEffect, useRef, useState} from 'react';
 import {useRegisterSW} from 'virtual:pwa-register/react';
+import {APP_VERSION} from '../utils/version';
 
 export type ReconnectCheckState = 'idle' | 'checking' | 'up-to-date';
 
@@ -22,6 +23,20 @@ function writePendingFlag(pending: boolean) {
     }
   } catch {
     // Ignore storage errors
+  }
+}
+
+async function hasNewerServerVersion(): Promise<boolean> {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return false;
+  try {
+    const res = await fetch(`/version.json?t=${Date.now()}`, {cache: 'no-store'});
+    if (!res.ok) return false;
+    const data = (await res.json()) as {version?: unknown};
+    if (typeof data.version !== 'string') return false;
+    const remoteVer = data.version.trim();
+    return Boolean(remoteVer && remoteVer !== APP_VERSION);
+  } catch {
+    return false;
   }
 }
 
@@ -100,7 +115,8 @@ export function usePWAUpdate() {
         }
         if (navigator.onLine) {
           await reg.update().catch(() => {});
-          if (!cancelled && reg.waiting) {
+          const newerVersion = await hasNewerServerVersion();
+          if (!cancelled && (reg.waiting || newerVersion)) {
             writePendingFlag(true);
             setWaitingFound(true);
             setSwNeedRefresh(true);
@@ -182,14 +198,15 @@ export function usePWAUpdate() {
           });
         }
 
-        if (reg.waiting) {
+        const newerVersion = await hasNewerServerVersion();
+        if (reg.waiting || newerVersion) {
           writePendingFlag(true);
           setWaitingFound(true);
           setSwNeedRefresh(true);
           setSnoozedThisOpen(false);
           setReconnectState('idle');
           if (!fromReconnect) {
-            setCheckMessage('New update downloaded and ready for offline play.');
+            setCheckMessage('New update downloaded and ready to install.');
           }
           return true;
         }
@@ -277,8 +294,17 @@ export function usePWAUpdate() {
   const applyUpdate = useCallback(async () => {
     writePendingFlag(false);
     setWaitingFound(false);
+    const reg = await resolveRegistration();
+    if (reg?.waiting) {
+      await updateServiceWorker(true);
+      return;
+    }
+    if (reg) {
+      await reg.update().catch(() => {});
+    }
     await updateServiceWorker(true);
-  }, [updateServiceWorker]);
+    window.location.reload();
+  }, [resolveRegistration, updateServiceWorker]);
 
   // Snooze reminder only for the current app open; next time user opens the app it reminds again
   const dismissUpdateForNow = useCallback(() => {

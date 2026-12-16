@@ -48,7 +48,7 @@ service cloud.firestore {
       );
     }
 
-    function isValidPlayerProfile(data, pathPlayerId) {
+    function isValidUserProfile(data, pathPlayerId) {
       return data.keys().hasAll([
         'playerId',
         'username',
@@ -74,6 +74,8 @@ service cloud.firestore {
         'currentStreak',
         'bestStreak',
         'rankScore',
+        'lastMode',
+        'appVersion',
         'ownerUid',
         'createdAt',
         'updatedAt'
@@ -92,12 +94,14 @@ service cloud.firestore {
       data.currentStreak is int && data.currentStreak >= 0 && data.currentStreak <= 10000 &&
       data.bestStreak is int && data.bestStreak >= data.currentStreak && data.bestStreak <= 10000 &&
       data.rankScore is int && data.rankScore >= 100 && data.rankScore <= 10000 &&
+      (!data.keys().hasAny(['lastMode']) || data.lastMode in ['ai', 'local', 'online', 'bluetooth', 'p2p']) &&
+      (!data.keys().hasAny(['appVersion']) || (data.appVersion is string && data.appVersion.size() >= 1 && data.appVersion.size() <= 32)) &&
       data.createdAt is timestamp &&
       data.updatedAt is timestamp &&
       isValidOwnerField(data);
     }
 
-    function isValidInitialPlayerProfile(data) {
+    function isValidInitialUserProfile(data) {
       return data.wins == 0 &&
         data.losses == 0 &&
         data.draws == 0 &&
@@ -107,9 +111,25 @@ service cloud.firestore {
         data.rankScore == 1000;
     }
 
+    function isValidLegacyMigration(playerId, data) {
+      return exists(/databases/$(database)/documents/players/$(playerId)) &&
+        data.wins == get(/databases/$(database)/documents/players/$(playerId)).data.wins &&
+        data.losses == get(/databases/$(database)/documents/players/$(playerId)).data.losses &&
+        data.draws == get(/databases/$(database)/documents/players/$(playerId)).data.draws &&
+        data.matchesPlayed == get(/databases/$(database)/documents/players/$(playerId)).data.matchesPlayed &&
+        data.currentStreak == get(/databases/$(database)/documents/players/$(playerId)).data.currentStreak &&
+        data.bestStreak == get(/databases/$(database)/documents/players/$(playerId)).data.bestStreak &&
+        data.rankScore == get(/databases/$(database)/documents/players/$(playerId)).data.rankScore;
+    }
+
     function isOwnerOrUnclaimed() {
       return !existing().keys().hasAny(['ownerUid']) ||
         (isSignedIn() && request.auth.uid == existing().ownerUid);
+    }
+
+    function isParentUserOwnerOrUnclaimed(playerId) {
+      return !get(/databases/$(database)/documents/users/$(playerId)).data.keys().hasAny(['ownerUid']) ||
+        (isSignedIn() && request.auth.uid == get(/databases/$(database)/documents/users/$(playerId)).data.ownerUid);
     }
 
     function isValidStatProgression() {
@@ -121,6 +141,8 @@ service cloud.firestore {
         'currentStreak',
         'bestStreak',
         'rankScore',
+        'lastMode',
+        'appVersion',
         'updatedAt'
       ]) &&
       incoming().matchesPlayed == existing().matchesPlayed + 1 &&
@@ -156,6 +178,85 @@ service cloud.firestore {
         incoming().ownerUid == request.auth.uid;
     }
 
+    function isValidUserMatchRecord(data, pathPlayerId) {
+      return data.keys().hasAll([
+        'playerId',
+        'mode',
+        'variant',
+        'outcome',
+        'rankDelta',
+        'rankAfter',
+        'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'playerId',
+        'mode',
+        'variant',
+        'outcome',
+        'aiDifficulty',
+        'rankDelta',
+        'rankAfter',
+        'createdAt'
+      ]) &&
+      isValidPlayerId(data.playerId) &&
+      data.playerId == pathPlayerId &&
+      data.mode in ['ai', 'online', 'bluetooth', 'p2p'] &&
+      data.variant in ['classic', 'bolt'] &&
+      data.outcome in ['win', 'loss', 'draw'] &&
+      (!data.keys().hasAny(['aiDifficulty']) || data.aiDifficulty in ['casual', 'clever', 'tactician', 'grandmaster']) &&
+      data.rankDelta is int && data.rankDelta >= -40 && data.rankDelta <= 50 &&
+      data.rankAfter is int && data.rankAfter >= 100 && data.rankAfter <= 10000 &&
+      data.createdAt == request.time;
+    }
+
+    function isValidMatchRequest(data, pathPlayerId) {
+      return data.keys().hasAll([
+        'requestId',
+        'fromId',
+        'fromName',
+        'toId',
+        'variant',
+        'status',
+        'expiresAtMs',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'requestId',
+        'fromId',
+        'fromName',
+        'toId',
+        'variant',
+        'status',
+        'expiresAtMs',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      isValidId(data.requestId) &&
+      isValidPlayerId(data.fromId) &&
+      isValidPlayerId(data.toId) &&
+      data.toId == pathPlayerId &&
+      data.fromId != data.toId &&
+      data.fromName is string && data.fromName.size() >= 1 && data.fromName.size() <= 16 &&
+      data.variant in ['classic', 'bolt'] &&
+      data.status in ['pending', 'accepted', 'declined', 'cancelled', 'expired'] &&
+      data.expiresAtMs is int && data.expiresAtMs > 0 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidMatchRequestUpdate(pathPlayerId) {
+      return isValidMatchRequest(incoming(), pathPlayerId) &&
+        incoming().requestId == existing().requestId &&
+        incoming().fromId == existing().fromId &&
+        incoming().toId == existing().toId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        existing().status == 'pending' &&
+        incoming().status in ['accepted', 'declined', 'cancelled', 'expired'] &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+    }
+
     function isValidUsernameClaim(data, pathSlug) {
       return data.keys().hasAll(['usernameSlug', 'playerId', 'createdAt']) &&
         data.keys().hasOnly(['usernameSlug', 'playerId', 'createdAt']) &&
@@ -165,7 +266,7 @@ service cloud.firestore {
         data.createdAt == request.time;
     }
 
-    function isValidFeedback(data) {
+    function isValidFeedbackCreate(data) {
       return data.keys().hasAll([
         'playerId',
         'username',
@@ -174,7 +275,9 @@ service cloud.firestore {
         'message',
         'source',
         'platform',
-        'createdAt'
+        'status',
+        'createdAt',
+        'updatedAt'
       ]) &&
       data.keys().hasOnly([
         'playerId',
@@ -185,8 +288,10 @@ service cloud.firestore {
         'source',
         'platform',
         'appVersion',
+        'status',
         'ownerUid',
-        'createdAt'
+        'createdAt',
+        'updatedAt'
       ]) &&
       isValidPlayerId(data.playerId) &&
       data.username is string && data.username.size() >= 1 && data.username.size() <= 16 &&
@@ -196,60 +301,17 @@ service cloud.firestore {
       data.source in ['site', 'app'] &&
       data.platform in ['desktop', 'mobile', 'android-apk'] &&
       (!data.keys().hasAny(['appVersion']) || (data.appVersion is string && data.appVersion.size() >= 1 && data.appVersion.size() <= 32)) &&
+      data.status == 'open' &&
       data.createdAt == request.time &&
+      data.updatedAt == request.time &&
       isValidOwnerField(data);
     }
 
-    // Public Leaderboard & Player Profiles (zero PII)
-    match /players/{playerId} {
-      allow get: if isValidPlayerId(playerId);
-      allow list: if request.query.limit != null && request.query.limit <= 50;
-      allow create: if isValidPlayerId(playerId) &&
-        isValidPlayerProfile(incoming(), playerId) &&
-        isValidInitialPlayerProfile(incoming()) &&
-        incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time &&
-        existsAfter(/databases/$(database)/documents/usernames/$(incoming().usernameSlug)) &&
-        getAfter(/databases/$(database)/documents/usernames/$(incoming().usernameSlug)).data.playerId == playerId;
-      allow update: if isValidPlayerId(playerId) &&
-        isValidPlayerProfile(incoming(), playerId) &&
-        incoming().playerId == existing().playerId &&
-        incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time &&
-        isOwnerOrUnclaimed() && (
-          isAdmin() ||
-          isValidStatProgression() ||
-          isValidRenameAction() ||
-          isValidLinkOwnerAction()
-        );
-      allow delete: if isAdmin();
-    }
-
-    // Atomic Username Uniqueness Registry
-    match /usernames/{usernameSlug} {
-      allow get: if isValidUsernameSlug(usernameSlug);
-      allow list: if false;
-      allow create: if isValidUsernameSlug(usernameSlug) &&
-        isValidUsernameClaim(incoming(), usernameSlug) &&
-        existsAfter(/databases/$(database)/documents/players/$(incoming().playerId)) &&
-        getAfter(/databases/$(database)/documents/players/$(incoming().playerId)).data.usernameSlug == usernameSlug;
-      allow update: if false;
-      allow delete: if isAdmin();
-    }
-
-    // User Feedback Collection (tied to in-app Player ID)
-    match /feedback/{feedbackId} {
-      allow get: if isValidId(feedbackId) && (
-        isAdmin() ||
-        (isSignedIn() && existing().keys().hasAny(['ownerUid']) && existing().ownerUid == request.auth.uid)
-      );
-      allow list: if request.query.limit != null && request.query.limit <= 50 && (
-        isAdmin() ||
-        (isSignedIn() && existing().keys().hasAny(['ownerUid']) && existing().ownerUid == request.auth.uid)
-      );
-      allow create: if isValidId(feedbackId) && isValidFeedback(incoming());
-      allow update: if false;
-      allow delete: if isAdmin();
+    function isValidFeedbackTriageUpdate() {
+      return incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminNote', 'updatedAt']) &&
+        incoming().status in ['open', 'reviewed', 'resolved'] &&
+        (!incoming().keys().hasAny(['adminNote']) || (incoming().adminNote is string && incoming().adminNote.size() <= 500)) &&
+        incoming().updatedAt == request.time;
     }
 
     function isValidConfigAiSettings(data) {
@@ -292,6 +354,7 @@ service cloud.firestore {
         'tone',
         'ctaLabel',
         'ctaUrl',
+        'apkUrl',
         'dismissible',
         'remindOnReopen',
         'featureFlags',
@@ -305,6 +368,7 @@ service cloud.firestore {
       (!data.keys().hasAny(['tone']) || data.tone in ['info', 'warning', 'update']) &&
       (!data.keys().hasAny(['ctaLabel']) || (data.ctaLabel is string && data.ctaLabel.size() <= 40)) &&
       (!data.keys().hasAny(['ctaUrl']) || (data.ctaUrl is string && data.ctaUrl.size() <= 256)) &&
+      (!data.keys().hasAny(['apkUrl']) || (data.apkUrl is string && data.apkUrl.size() <= 512)) &&
       (!data.keys().hasAny(['dismissible']) || data.dismissible is bool) &&
       (!data.keys().hasAny(['remindOnReopen']) || data.remindOnReopen is bool) &&
       (!data.keys().hasAny(['featureFlags']) || data.featureFlags is map);
@@ -316,12 +380,109 @@ service cloud.firestore {
         (docId == 'announcements' && isValidConfigAnnouncements(data));
     }
 
-    // Live Remote Config (public single-doc get only; admin-only writes)
+    // 1. Primary Users Segment (zero PII, public leaderboard profiles)
+    match /users/{playerId} {
+      allow get: if isValidPlayerId(playerId);
+      allow list: if request.query.limit != null && request.query.limit <= 50;
+      allow create: if isValidPlayerId(playerId) &&
+        isValidUserProfile(incoming(), playerId) &&
+        (isValidInitialUserProfile(incoming()) || isValidLegacyMigration(playerId, incoming())) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        existsAfter(/databases/$(database)/documents/usernames/$(incoming().usernameSlug)) &&
+        getAfter(/databases/$(database)/documents/usernames/$(incoming().usernameSlug)).data.playerId == playerId;
+      allow update: if isValidPlayerId(playerId) &&
+        isValidUserProfile(incoming(), playerId) &&
+        incoming().playerId == existing().playerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        isOwnerOrUnclaimed() && (
+          isAdmin() ||
+          isValidStatProgression() ||
+          isValidRenameAction() ||
+          isValidLinkOwnerAction()
+        );
+      allow delete: if isAdmin();
+
+      // Nested per-user match history segment (Master Gate verified against parent user)
+      match /matches/{matchId} {
+        allow get: if isValidPlayerId(playerId) && isValidId(matchId);
+        allow list: if isValidPlayerId(playerId) && request.query.limit != null && request.query.limit <= 50;
+        allow create: if isValidPlayerId(playerId) &&
+          isValidId(matchId) &&
+          exists(/databases/$(database)/documents/users/$(playerId)) &&
+          isParentUserOwnerOrUnclaimed(playerId) &&
+          isValidUserMatchRecord(incoming(), playerId);
+        allow update: if false;
+        allow delete: if isAdmin();
+      }
+
+      // Real-time incoming match requests for this user (TTL + status cleanup)
+      match /requests/{requestId} {
+        allow get: if isValidPlayerId(playerId) && isValidId(requestId);
+        allow list: if isValidPlayerId(playerId) && request.query.limit != null && request.query.limit <= 25;
+        allow create: if isValidPlayerId(playerId) &&
+          isValidId(requestId) &&
+          exists(/databases/$(database)/documents/users/$(playerId)) &&
+          isValidMatchRequest(incoming(), playerId) &&
+          incoming().requestId == requestId &&
+          incoming().status == 'pending' &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidPlayerId(playerId) &&
+          isValidId(requestId) &&
+          (isAdmin() || isValidMatchRequestUpdate(playerId));
+        allow delete: if isValidPlayerId(playerId) &&
+          isValidId(requestId) &&
+          (isAdmin() || existing().status in ['accepted', 'declined', 'cancelled', 'expired']);
+      }
+    }
+
+    // 2. Atomic Username Uniqueness Segment
+    match /usernames/{usernameSlug} {
+      allow get: if isValidUsernameSlug(usernameSlug);
+      allow list: if false;
+      allow create: if isValidUsernameSlug(usernameSlug) &&
+        isValidUsernameClaim(incoming(), usernameSlug) &&
+        existsAfter(/databases/$(database)/documents/users/$(incoming().playerId)) &&
+        getAfter(/databases/$(database)/documents/users/$(incoming().playerId)).data.usernameSlug == usernameSlug;
+      allow update: if false;
+      allow delete: if isAdmin();
+    }
+
+    // 3. Dedicated Feedbacks Segment (with triage status for admin management)
+    match /feedbacks/{feedbackId} {
+      allow get: if isValidId(feedbackId) && (
+        isAdmin() ||
+        (isSignedIn() && existing().keys().hasAny(['ownerUid']) && existing().ownerUid == request.auth.uid)
+      );
+      allow list: if request.query.limit != null && request.query.limit <= 50 && (
+        isAdmin() ||
+        (isSignedIn() && existing().keys().hasAny(['ownerUid']) && existing().ownerUid == request.auth.uid)
+      );
+      allow create: if isValidId(feedbackId) && isValidFeedbackCreate(incoming());
+      allow update: if isValidId(feedbackId) && isAdmin() && isValidFeedbackTriageUpdate();
+      allow delete: if isAdmin();
+    }
+
+    // 4. Live Remote Config Segment (aiSettings, themes, announcements)
     match /config/{docId} {
       allow get: if docId in ['aiSettings', 'themes', 'announcements'];
       allow list: if false;
       allow create, update: if isAdmin() && isValidConfigDoc(docId, incoming());
       allow delete: if isAdmin();
+    }
+
+    // 5. Admin Roles Segment
+    match /admins/{uid} {
+      allow get: if isValidId(uid) && isSignedIn() && (request.auth.uid == uid || isAdmin());
+      allow list, create, update, delete: if false;
+    }
+
+    // Read-only legacy migration fallback for earlier /players records
+    match /players/{playerId} {
+      allow get: if isValidPlayerId(playerId);
+      allow list, write: if false;
     }
 
     // Startup connection check document

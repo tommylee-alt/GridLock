@@ -24,6 +24,7 @@ interface PWAUpdateBannerProps {
   onDismissAnnouncement?: () => void;
   onCheckForUpdates?: () => Promise<boolean>;
   onOpenFeedback?: () => void;
+  onOpenApkDownload?: () => void;
 }
 
 export const PWAUpdateBanner: React.FC<PWAUpdateBannerProps> = ({
@@ -39,6 +40,7 @@ export const PWAUpdateBanner: React.FC<PWAUpdateBannerProps> = ({
   onDismissAnnouncement,
   onCheckForUpdates,
   onOpenFeedback,
+  onOpenApkDownload,
 }) => {
   const showAnnouncement = Boolean(
     announcementVisible && announcement && announcement.active && (announcement.message || announcement.title)
@@ -66,14 +68,23 @@ export const PWAUpdateBanner: React.FC<PWAUpdateBannerProps> = ({
               <button
                 type="button"
                 onClick={onApplyUpdate}
-                className="min-h-[34px] px-3 py-1 rounded-lg bg-white text-sky-700 text-xs font-bold hover:bg-sky-50 transition whitespace-nowrap cursor-pointer"
+                className="min-h-[36px] px-3 py-1 rounded-lg bg-white text-sky-700 text-xs font-bold hover:bg-sky-50 transition whitespace-nowrap cursor-pointer"
               >
                 Update Now
               </button>
+              {onOpenApkDownload && (
+                <button
+                  type="button"
+                  onClick={onOpenApkDownload}
+                  className="hidden sm:inline-flex min-h-[36px] px-2.5 py-1 rounded-lg bg-sky-700/60 text-white text-xs font-semibold hover:bg-sky-700 transition whitespace-nowrap cursor-pointer"
+                >
+                  Get APK
+                </button>
+              )}
               <button
                 type="button"
                 onClick={onDismissUpdate}
-                className="min-h-[34px] px-2.5 py-1 rounded-lg bg-sky-700/70 text-white text-xs font-semibold hover:bg-sky-700 transition whitespace-nowrap cursor-pointer"
+                className="min-h-[36px] px-2.5 py-1 rounded-lg bg-sky-700/70 text-white text-xs font-semibold hover:bg-sky-700 transition whitespace-nowrap cursor-pointer"
               >
                 Later
               </button>
@@ -242,12 +253,22 @@ export const PWAUpdateBanner: React.FC<PWAUpdateBannerProps> = ({
               )
             )}
 
+            {onOpenApkDownload && announcement.tone === 'update' && (
+              <button
+                type="button"
+                onClick={onOpenApkDownload}
+                className={`min-h-[34px] px-2.5 py-1 rounded-lg text-xs font-semibold transition whitespace-nowrap cursor-pointer ${secondaryBtnClasses}`}
+              >
+                Android APK
+              </button>
+            )}
+
             {announcement.dismissible && onDismissAnnouncement && (
               <button
                 type="button"
                 onClick={onDismissAnnouncement}
                 aria-label={announcement.remindOnReopen ? 'Remind later' : 'Dismiss notice'}
-                className={`min-h-[32px] px-2.5 py-1 rounded-lg text-xs font-semibold transition whitespace-nowrap cursor-pointer ${secondaryBtnClasses}`}
+                className={`min-h-[34px] px-2.5 py-1 rounded-lg text-xs font-semibold transition whitespace-nowrap cursor-pointer ${secondaryBtnClasses}`}
               >
                 {announcement.remindOnReopen ? 'Later' : 'Dismiss'}
               </button>

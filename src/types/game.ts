@@ -66,10 +66,25 @@ export interface ConnectionStatus {
   lastPingMs?: number;
 }
 
+export type MatchRequestStatus = 'pending' | 'accepted' | 'declined' | 'cancelled' | 'expired';
+
 export interface IncomingOnlineChallenge {
+  requestId?: string;
   fromId: string;
   fromName: string;
   variant: RuleVariant;
+  expiresAtMs?: number;
+}
+
+export interface FirestoreMatchRequest {
+  requestId: string;
+  fromId: string;
+  fromName: string;
+  toId: string;
+  variant: RuleVariant;
+  status: MatchRequestStatus;
+  expiresAtMs: number;
+  createdAtMs?: number;
 }
 
 export interface OnlineRoomSnapshot {
@@ -99,12 +114,42 @@ export interface PlayerProfileRecord {
   currentStreak: number;
   bestStreak: number;
   rankScore: number;
+  lastMode?: GameMode;
+  appVersion?: string;
   ownerUid?: string;
+}
+
+export interface UserMatchRecord {
+  id: string;
+  playerId: string;
+  mode: 'ai' | 'online' | 'bluetooth' | 'p2p';
+  variant: RuleVariant;
+  outcome: 'win' | 'loss' | 'draw';
+  aiDifficulty?: AIDifficulty;
+  rankDelta: number;
+  rankAfter: number;
+  createdAtMs?: number;
 }
 
 export type FeedbackCategory = 'gameplay' | 'bug' | 'feature' | 'theme' | 'bluetooth' | 'general';
 export type FeedbackSource = 'site' | 'app';
 export type FeedbackPlatform = 'desktop' | 'mobile' | 'android-apk';
+export type FeedbackStatus = 'open' | 'reviewed' | 'resolved';
+
+export interface FeedbackEntryRecord {
+  id: string;
+  playerId: string;
+  username: string;
+  category: FeedbackCategory;
+  rating: number;
+  message: string;
+  source: FeedbackSource;
+  platform: FeedbackPlatform;
+  appVersion?: string;
+  status: FeedbackStatus;
+  adminNote?: string;
+  createdAtMs?: number;
+}
 
 export interface RemoteAISettingsConfig {
   casualWinChance: number;
@@ -172,6 +217,7 @@ export interface RemoteAnnouncementConfig {
   tone: 'info' | 'warning' | 'update';
   ctaLabel: string;
   ctaUrl: string;
+  apkUrl: string;
   dismissible: boolean;
   remindOnReopen: boolean;
   featureFlags: RemoteFeatureFlags;

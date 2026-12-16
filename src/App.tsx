@@ -9,16 +9,18 @@ import {
   RotateCcw,
   Settings,
   Trophy,
-  UserCheck,
   Users,
   Volume2,
   VolumeX,
   Zap,
 } from 'lucide-react';
+import {AdminDataModal} from './components/AdminDataModal';
+import {ApkInstallModal} from './components/ApkInstallModal';
 import {BluetoothPanel} from './components/BluetoothPanel';
 import {FeedbackModal} from './components/FeedbackModal';
 import {GameBoard} from './components/GameBoard';
 import {LeaderboardModal} from './components/LeaderboardModal';
+import {MatchRequestBanner} from './components/MatchRequestBanner';
 import {OfflineIndicator} from './components/OfflineIndicator';
 import {OnlinePanel} from './components/OnlinePanel';
 import {P2PPanel} from './components/P2PPanel';
@@ -27,6 +29,7 @@ import {PWAUpdateBanner} from './components/PWAUpdateBanner';
 import {SettingsModal} from './components/SettingsModal';
 import {SiteLaunchScreen} from './components/SiteLaunchScreen';
 import {UsernameSetupModal} from './components/UsernameSetupModal';
+import {auth, onAuthStateChanged} from './firebase';
 import {useOnlineMultiplayer} from './hooks/useOnlineMultiplayer';
 import {useOnlineStatus} from './hooks/useOnlineStatus';
 import {usePWAUpdate} from './hooks/usePWAUpdate';
@@ -50,13 +53,13 @@ import type {
   WinInfo,
 } from './types/game';
 import {
-  connectBleSession,
-  connectBluetoothSerialSession,
   connectNativeBluetoothDevice,
+  getBluetoothPlatformContext,
   startNativeBluetoothHost,
-  type BleSession,
   type GamePacket,
+  type NativeBluetoothSession,
 } from './utils/bluetoothTransport';
+import {APP_VERSION} from './utils/version';
 import {
   applyMove,
   checkWinner,
@@ -71,7 +74,13 @@ import {
   registerUniquePlayerProfile,
   syncMatchOutcomeToLeaderboard,
 } from './utils/playerDatabase';
-import {playDrawSound, playPlaceSound, playWinSound, triggerHaptic} from './utils/soundFx';
+import {
+  playDrawSound,
+  playInviteSound,
+  playPlaceSound,
+  playWinSound,
+  triggerHaptic,
+} from './utils/soundFx';
 import {
   DEFAULT_PREFS,
   DEFAULT_STATS,
@@ -80,10 +89,9 @@ import {
   PREFS_KEY,
   STATS_KEY,
 } from './utils/storageMigration';
+import {ADMIN_EMAIL} from './utils/remoteConfig';
 import {mergeThemesWithRemote, resolveActiveTheme} from './utils/themePresets';
 import {createP2PHost, joinP2PHost, type P2PSession} from './utils/webrtcTransport';
-
-const SITE_OPENED_SESSION_KEY = 'gridlock_xo_opened';
 
 function getInitialAppOpened(): boolean {
   if (typeof window === 'undefined') return true;
@@ -93,12 +101,7 @@ function getInitialAppOpened(): boolean {
   const isNative = Boolean(
     (window as unknown as {Capacitor?: {isNativePlatform?: () => boolean}}).Capacitor?.isNativePlatform?.()
   );
-  if (isStandalone || isNative) return true;
-  try {
-    return sessionStorage.getItem(SITE_OPENED_SESSION_KEY) === '1';
-  } catch {
-    return false;
-  }
+  return isStandalone || isNative;
 }
 
 export default function App() {
@@ -107,6 +110,12 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [leaderboardOpen, setLeaderboardOpen] = useState(false);
   const [feedbackOpen, setFeedbackOpen] = useState(false);
+  const [adminDataOpen, setAdminDataOpen] = useState(false);
+  const [apkModalOpen, setApkModalOpen] = useState(false);
+  const [isVerifiedAdmin, setIsVerifiedAdmin] = useState<boolean>(() => {
+    const u = auth.currentUser;
+    return Boolean(u && u.emailVerified && u.email === ADMIN_EMAIL);
+  });
   const [usernamePromptDismissed, setUsernamePromptDismissed] = useState(false);
   const [liveProfile, setLiveProfile] = useState<PlayerProfileRecord | null>(null);
 
@@ -137,7 +146,7 @@ export default function App() {
   const [aiThinking, setAiThinking] = useState(false);
 
   // Bluetooth state
-  const bleSessionRef = useRef<BleSession | null>(null);
+  const bleSessionRef = useRef<NativeBluetoothSession | null>(null);
   const nativeHostCancelRef = useRef<(() => void) | null>(null);
   const [isHostingNativeBt, setIsHostingNativeBt] = useState(false);
   const [bleStatus, setBleStatus] = useState<ConnectionStatus>({
@@ -262,6 +271,12 @@ export default function App() {
     }
   }, [stats]);
 
+  useEffect(() => {
+    return onAuthStateChanged(auth, (u) => {
+      setIsVerifiedAdmin(Boolean(u && u.emailVerified && u.email === ADMIN_EMAIL));
+    });
+  }, []);
+
   // Load or sync player profile with Firestore when online
   useEffect(() => {
     if (!isOnline || !prefs.profileCompleted || !prefs.playerId) return;
@@ -332,6 +347,7 @@ export default function App() {
           username: snap.onlineName,
           outcome,
           mode,
+          variant: snap.variant,
           aiDifficulty: snap.aiDifficulty,
         })
           .then((updated) => {
@@ -552,10 +568,16 @@ export default function App() {
     [prefs.playerId, prefs.soundEnabled, prefs.hapticsEnabled, recordOutcome]
   );
 
+  const handleIncomingInviteAlert = useCallback(() => {
+    playInviteSound(prefs.soundEnabled);
+    triggerHaptic(prefs.hapticsEnabled, [20, 50, 30]);
+  }, [prefs.soundEnabled, prefs.hapticsEnabled]);
+
   const online = useOnlineMultiplayer({
     playerId: prefs.profileCompleted ? prefs.playerId : '',
     playerName: prefs.onlineName,
     isOnline,
+    onIncomingInviteAlert: handleIncomingInviteAlert,
     onRoomUpdated: handleOnlineRoomUpdated,
   });
 
@@ -667,6 +689,8 @@ export default function App() {
         settingsOpen ||
         leaderboardOpen ||
         feedbackOpen ||
+        adminDataOpen ||
+        apkModalOpen ||
         showUsernameModal ||
         e.metaKey ||
         e.ctrlKey ||
@@ -702,7 +726,7 @@ export default function App() {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [appOpened, settingsOpen, leaderboardOpen, feedbackOpen, showUsernameModal]);
+  }, [appOpened, settingsOpen, leaderboardOpen, feedbackOpen, adminDataOpen, apkModalOpen, showUsernameModal]);
 
   const handleVariantChange = (variant: RuleVariant) => {
     if (prefs.mode === 'online' && online.room) {
@@ -727,8 +751,8 @@ export default function App() {
     resetBoardLocal('X');
   };
 
-  // Bluetooth handlers (Native Device Bluetooth Classic SPP, Desktop Serial SPP, and Browser BLE)
-  const sendBluetoothHello = (session: BleSession, localSymbol: Player) => {
+  // Bluetooth handlers (Android Device-Native Bluetooth RFCOMM / SPP)
+  const sendBluetoothHello = (session: NativeBluetoothSession, localSymbol: Player) => {
     session
       .sendPacket({
         type: 'hello',
@@ -828,73 +852,6 @@ export default function App() {
         errorMessage: err instanceof Error ? err.message : 'Could not connect to Bluetooth device.',
         localSymbol: 'O',
       });
-    }
-  };
-
-  const handleConnectSerialBluetooth = async (preferredSymbol: Player) => {
-    bleSessionRef.current?.disconnect();
-    setBleStatus({state: 'connecting', localSymbol: preferredSymbol});
-    try {
-      const session = await connectBluetoothSerialSession({
-        onPacket: handleIncomingPacket,
-        onDisconnect: () => {
-          bleSessionRef.current = null;
-          setBleStatus((prev) => ({
-            state: 'disconnected',
-            localSymbol: prev.localSymbol,
-          }));
-        },
-      });
-      bleSessionRef.current = session;
-      setBleStatus({
-        state: 'connected',
-        deviceName: session.deviceName,
-        transportLabel: session.transportLabel,
-        localSymbol: preferredSymbol,
-      });
-      resetBoardLocal('X');
-      sendBluetoothHello(session, preferredSymbol);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Unable to open Bluetooth serial port.';
-      setBleStatus({
-        state: 'error',
-        errorMessage: msg.includes('No port selected') ? 'Bluetooth device selection cancelled.' : msg,
-        localSymbol: preferredSymbol,
-      });
-    }
-  };
-
-  const handleBleConnect = async (filterByService: boolean, preferredSymbol: Player) => {
-    bleSessionRef.current?.disconnect();
-    setBleStatus({state: 'connecting', localSymbol: preferredSymbol});
-    try {
-      const session = await connectBleSession({
-        filterByService,
-        onPacket: handleIncomingPacket,
-        onDisconnect: () => {
-          bleSessionRef.current = null;
-          setBleStatus((prev) => ({
-            state: 'disconnected',
-            localSymbol: prev.localSymbol,
-          }));
-        },
-      });
-      bleSessionRef.current = session;
-      setBleStatus({
-        state: 'connected',
-        deviceName: session.deviceName,
-        transportLabel: session.transportLabel,
-        localSymbol: preferredSymbol,
-      });
-      resetBoardLocal('X');
-      sendBluetoothHello(session, preferredSymbol);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Unable to connect via Bluetooth.';
-      setBleStatus((prev) => ({
-        state: 'error',
-        errorMessage: msg.includes('cancelled') ? 'Bluetooth scan cancelled.' : msg,
-        localSymbol: prev.localSymbol,
-      }));
     }
   };
 
@@ -1155,18 +1112,47 @@ export default function App() {
     (prefs.mode === 'p2p' && p2pStatus.state !== 'connected');
 
   const handleOpenApp = () => {
-    try {
-      sessionStorage.setItem(SITE_OPENED_SESSION_KEY, '1');
-    } catch {
-      // Ignore storage errors
-    }
     setAppOpened(true);
     pwaUpdate.triggerOpenReminder();
     remoteConfig.triggerAnnouncementReopen();
   };
 
+  const handleAcceptOnlineChallenge = (fromId: string) => {
+    if (!appOpened) {
+      handleOpenApp();
+    }
+    setPrefs((p) => ({...p, mode: 'online'}));
+    online.respondToChallenge(fromId, true);
+  };
+
   const totalLocalWins =
     stats.ai.xWins + stats.online.xWins + stats.online.oWins + stats.bluetooth.xWins + stats.p2p.xWins;
+
+  const btPlatformContext = getBluetoothPlatformContext();
+  const modeStatusSummary =
+    prefs.mode === 'bluetooth'
+      ? bleStatus.state === 'connected'
+        ? `Device BT · ${bleStatus.deviceName || 'Peer connected'}`
+        : isHostingNativeBt
+          ? 'Device BT · Hosting match'
+          : btPlatformContext === 'native-android'
+            ? 'Device BT ready'
+            : 'Web fallback · APK needed for BT'
+      : prefs.mode === 'online'
+        ? activeRoom
+          ? 'Online match active'
+          : online.wsStatus === 'ready'
+            ? `Lobby ready (${online.onlineCount} online)`
+            : isOnline
+              ? 'Connecting to lobby...'
+              : 'Offline'
+        : prefs.mode === 'p2p'
+          ? p2pStatus.state === 'connected'
+            ? 'Direct Link connected'
+            : 'Direct Link standby'
+          : prefs.mode === 'local'
+            ? 'Offline Pass & Play'
+            : `${remoteConfig.config.aiSettings.presetNames[prefs.aiDifficulty]} AI · ${prefs.aiStyle}`;
 
   const settingsModalElement = (
     <SettingsModal
@@ -1181,9 +1167,12 @@ export default function App() {
       onCheckForUpdates={pwaUpdate.checkForUpdates}
       onSyncRemoteConfig={remoteConfig.refreshConfig}
       onPublishDefaultConfig={remoteConfig.publishDefaultsAsAdmin}
+      onBroadcastUpdateNotice={remoteConfig.broadcastUpdateNotice}
       onApplyUpdate={pwaUpdate.applyUpdate}
       onUpdatePrefs={(patch) => setPrefs((prev) => ({...prev, ...patch}))}
       onOpenFeedback={() => setFeedbackOpen(true)}
+      onOpenApkDownload={() => setApkModalOpen(true)}
+      onOpenAdminData={() => setAdminDataOpen(true)}
       onResetAllStats={() => setStats(DEFAULT_STATS)}
       onRestoreDefaults={() =>
         setPrefs((prev) => ({
@@ -1197,6 +1186,30 @@ export default function App() {
         }))
       }
       onClose={() => setSettingsOpen(false)}
+    />
+  );
+
+  const apkInstallModalElement = (
+    <ApkInstallModal
+      open={apkModalOpen}
+      remoteApkUrl={remoteConfig.config.announcements.apkUrl}
+      isVerifiedAdmin={isVerifiedAdmin}
+      onSaveAdminApkUrl={remoteConfig.saveAdminApkUrl}
+      onDeferLater={() => setApkModalOpen(false)}
+      onClose={() => setApkModalOpen(false)}
+    />
+  );
+
+  const adminDataModalElement = (
+    <AdminDataModal
+      open={adminDataOpen}
+      isOnline={isOnline}
+      isVerifiedAdmin={isVerifiedAdmin}
+      remoteConfig={remoteConfig.config}
+      onPublishDefaultConfig={remoteConfig.publishDefaultsAsAdmin}
+      onBroadcastUpdateNotice={remoteConfig.broadcastUpdateNotice}
+      onClearUpdateNotice={remoteConfig.clearUpdateNotice}
+      onClose={() => setAdminDataOpen(false)}
     />
   );
 
@@ -1217,17 +1230,27 @@ export default function App() {
           onDismissAnnouncement={remoteConfig.dismissAnnouncement}
           onCheckForUpdates={pwaUpdate.checkForUpdates}
           onOpenFeedback={() => setFeedbackOpen(true)}
+          onOpenApkDownload={() => setApkModalOpen(true)}
+        />
+        <MatchRequestBanner
+          challenge={online.incomingChallenge}
+          onAccept={handleAcceptOnlineChallenge}
+          onDecline={(fromId) => online.respondToChallenge(fromId, false)}
         />
         <SiteLaunchScreen
           hasPendingInvite={hasPendingInvite}
+          incomingChallengeCount={online.incomingChallenge ? 1 : 0}
           updateAvailable={pwaUpdate.needRefresh}
           feedbackEnabled={featureFlags.feedback}
           playerId={prefs.playerId}
           username={prefs.onlineName}
           onOpenApp={handleOpenApp}
           onOpenSettings={() => setSettingsOpen(true)}
+          onOpenApkDownload={() => setApkModalOpen(true)}
         />
         {settingsModalElement}
+        {apkInstallModalElement}
+        {adminDataModalElement}
       </>
     );
   }
@@ -1248,35 +1271,15 @@ export default function App() {
         onDismissAnnouncement={remoteConfig.dismissAnnouncement}
         onCheckForUpdates={pwaUpdate.checkForUpdates}
         onOpenFeedback={() => setFeedbackOpen(true)}
+        onOpenApkDownload={() => setApkModalOpen(true)}
       />
 
-      {online.incomingChallenge && prefs.mode !== 'online' && (
-        <div role="status" className="bg-slate-900 dark:bg-sky-950 text-white border-b border-slate-800 px-4 py-2.5">
-          <div className="max-w-6xl mx-auto flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2 min-w-0 text-xs sm:text-sm font-medium">
-              <UserCheck className="w-4 h-4 text-sky-400 shrink-0" />
-              <span className="truncate">
-                {online.incomingChallenge.fromName} ({online.incomingChallenge.fromId}) invited you to play
-              </span>
-            </div>
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={() => online.respondToChallenge(online.incomingChallenge!.fromId, true)}
-                className="min-h-[34px] px-3 py-1 rounded-lg bg-sky-500 text-white text-xs font-bold hover:bg-sky-400 transition whitespace-nowrap cursor-pointer"
-              >
-                Accept
-              </button>
-              <button
-                type="button"
-                onClick={() => online.respondToChallenge(online.incomingChallenge!.fromId, false)}
-                className="min-h-[34px] px-2.5 py-1 rounded-lg bg-slate-800 text-slate-200 text-xs font-semibold hover:bg-slate-700 transition whitespace-nowrap cursor-pointer"
-              >
-                Decline
-              </button>
-            </div>
-          </div>
-        </div>
+      {!online.room && (
+        <MatchRequestBanner
+          challenge={online.incomingChallenge}
+          onAccept={handleAcceptOnlineChallenge}
+          onDecline={(fromId) => online.respondToChallenge(fromId, false)}
+        />
       )}
 
       {/* Top Bar Contract: Brand wordmark + Desktop mode nav + utility actions */}
@@ -1289,12 +1292,14 @@ export default function App() {
           <nav aria-label="Game Modes" className="hidden md:flex items-center gap-1 lg:gap-1.5">
             {modeTabs.map((tab) => {
               const active = prefs.mode === tab.id;
+              const showOnlineAlert = tab.id === 'online' && Boolean(online.incomingChallenge) && !active;
               return (
                 <button
                   key={tab.id}
                   type="button"
+                  aria-current={active ? 'page' : undefined}
                   onClick={() => handleModeChange(tab.id)}
-                  className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition whitespace-nowrap shrink-0 cursor-pointer ${
+                  className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 transition whitespace-nowrap shrink-0 cursor-pointer ${
                     active
                       ? activeTheme.accentButtonClass
                       : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100/80 dark:hover:bg-slate-800/80'
@@ -1302,12 +1307,20 @@ export default function App() {
                 >
                   {tab.icon}
                   <span>{tab.label}</span>
+                  {showOnlineAlert && (
+                    <span
+                      aria-label="1 pending match request"
+                      className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-md bg-sky-500 text-white text-[10px] font-bold font-mono-tabular"
+                    >
+                      1
+                    </span>
+                  )}
                 </button>
               );
             })}
           </nav>
 
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-1 shrink-0">
             <PWAInstallButton />
 
             {featureFlags.leaderboard && (
@@ -1316,7 +1329,7 @@ export default function App() {
                 onClick={() => setLeaderboardOpen(true)}
                 aria-label="Open rankings and streaks"
                 title="Rankings & Streaks"
-                className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl text-amber-600 dark:text-amber-400 hover:bg-slate-100/80 dark:hover:bg-slate-800/80 transition cursor-pointer"
+                className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl text-amber-600 dark:text-amber-400 hover:bg-slate-100/80 dark:hover:bg-slate-800/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 transition cursor-pointer"
               >
                 <Trophy className="w-4.5 h-4.5" />
               </button>
@@ -1328,7 +1341,7 @@ export default function App() {
                 onClick={() => setFeedbackOpen(true)}
                 aria-label="Send feedback"
                 title="Send Feedback"
-                className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100/80 dark:hover:bg-slate-800/80 transition cursor-pointer"
+                className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100/80 dark:hover:bg-slate-800/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 transition cursor-pointer"
               >
                 <MessageSquare className="w-4.5 h-4.5" />
               </button>
@@ -1339,7 +1352,7 @@ export default function App() {
               onClick={() => setPrefs((p) => ({...p, soundEnabled: !p.soundEnabled}))}
               aria-label={prefs.soundEnabled ? 'Mute sound effects' : 'Enable sound effects'}
               title={prefs.soundEnabled ? 'Mute sound (M)' : 'Unmute sound (M)'}
-              className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100/80 dark:hover:bg-slate-800/80 transition cursor-pointer"
+              className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100/80 dark:hover:bg-slate-800/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 transition cursor-pointer"
             >
               {prefs.soundEnabled ? <Volume2 className="w-4.5 h-4.5" /> : <VolumeX className="w-4.5 h-4.5" />}
             </button>
@@ -1349,15 +1362,11 @@ export default function App() {
               onClick={() => setSettingsOpen(true)}
               aria-label={pwaUpdate.needRefresh ? 'Open settings (update available)' : 'Open settings'}
               title="Settings (S)"
-              className="relative min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100/80 dark:hover:bg-slate-800/80 transition cursor-pointer"
+              className={`min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100/80 dark:hover:bg-slate-800/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 transition cursor-pointer ${
+                pwaUpdate.needRefresh ? 'ring-2 ring-sky-500/70 bg-sky-500/10 text-sky-700 dark:text-sky-300' : ''
+              }`}
             >
               <Settings className="w-4.5 h-4.5" />
-              {pwaUpdate.needRefresh && (
-                <span
-                  className="absolute top-2 right-2 w-2 h-2 rounded-full bg-sky-500"
-                  aria-hidden="true"
-                />
-              )}
             </button>
           </div>
         </div>
@@ -1398,12 +1407,12 @@ export default function App() {
                     onHostNative={handleHostNativeBluetooth}
                     onCancelHostNative={handleCancelHostNativeBluetooth}
                     onConnectNativeDevice={handleConnectNativeBluetoothDevice}
-                    onConnectSerialBluetooth={handleConnectSerialBluetooth}
-                    onConnectBle={handleBleConnect}
                     onPingPeer={handlePingBluetoothPeer}
                     onDisconnect={handleBleDisconnect}
                     onSelectSymbol={handleSelectBluetoothSymbol}
                     onSwitchToP2P={() => handleModeChange('p2p')}
+                    onSwitchToOnline={() => handleModeChange('online')}
+                    onOpenApkDownload={() => setApkModalOpen(true)}
                   />
                 ) : (
                   <P2PPanel
@@ -1473,10 +1482,13 @@ export default function App() {
 
             {/* Status Line */}
             <div className="flex items-center justify-between gap-3 px-1">
-              <p className="font-display text-base sm:text-lg font-bold text-slate-900 dark:text-white">
+              <p
+                aria-live="polite"
+                className="font-display text-base sm:text-lg font-bold text-slate-900 dark:text-white"
+              >
                 {getTurnLabel()}
               </p>
-              <span className="text-xs font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap">
+              <span className="text-xs font-medium text-slate-600 dark:text-slate-400 whitespace-nowrap">
                 {activeVariant === 'bolt' ? 'Bolt 3-Piece' : 'Classic 3×3'}
               </span>
             </div>
@@ -1530,6 +1542,19 @@ export default function App() {
           {/* Right Column: Rules, AI Config / Connectivity, Live Streak & Rankings */}
           <aside className="lg:col-span-5 space-y-4">
             <div className={`rounded-2xl border p-5 space-y-5 gx-theme-surface ${activeTheme.surfaceCardClass}`}>
+              {/* Clear Player ID & Mode Connection Status Strip */}
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-3.5 border-b border-slate-200/80 dark:border-slate-800 text-xs">
+                <span className="text-slate-600 dark:text-slate-400">
+                  ID: <strong className="font-mono-tabular text-slate-900 dark:text-white">{prefs.playerId}</strong>
+                </span>
+                <span className="text-slate-700 dark:text-slate-300 font-medium truncate">
+                  {modeStatusSummary}
+                </span>
+                <span className="font-mono-tabular text-[11px] text-slate-500 dark:text-slate-400">
+                  {pwaUpdate.needRefresh ? `v${APP_VERSION} · Update ready` : `v${APP_VERSION}`}
+                </span>
+              </div>
+
               {/* Rule Variant Selector */}
               <div className="space-y-2">
                 <div className="flex items-center justify-between">
@@ -1735,12 +1760,12 @@ export default function App() {
                     onHostNative={handleHostNativeBluetooth}
                     onCancelHostNative={handleCancelHostNativeBluetooth}
                     onConnectNativeDevice={handleConnectNativeBluetoothDevice}
-                    onConnectSerialBluetooth={handleConnectSerialBluetooth}
-                    onConnectBle={handleBleConnect}
                     onPingPeer={handlePingBluetoothPeer}
                     onDisconnect={handleBleDisconnect}
                     onSelectSymbol={handleSelectBluetoothSymbol}
                     onSwitchToP2P={() => handleModeChange('p2p')}
+                    onSwitchToOnline={() => handleModeChange('online')}
+                    onOpenApkDownload={() => setApkModalOpen(true)}
                   />
                 )}
 
@@ -1825,18 +1850,30 @@ export default function App() {
         <div className="flex items-stretch h-14">
           {modeTabs.map((tab) => {
             const active = prefs.mode === tab.id;
+            const showOnlineAlert = tab.id === 'online' && Boolean(online.incomingChallenge) && !active;
             return (
               <button
                 key={tab.id}
                 type="button"
+                aria-current={active ? 'page' : undefined}
                 onClick={() => handleModeChange(tab.id)}
-                className={`flex-1 flex flex-col items-center justify-center gap-0.5 transition cursor-pointer ${
+                className={`relative flex-1 flex flex-col items-center justify-center gap-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 transition cursor-pointer ${
                   active
                     ? 'text-slate-900 dark:text-white font-semibold'
                     : 'text-slate-500 dark:text-slate-400'
                 }`}
               >
-                {tab.icon}
+                <span className="relative inline-flex">
+                  {tab.icon}
+                  {showOnlineAlert && (
+                    <span
+                      aria-label="1 pending match request"
+                      className="absolute -top-1.5 -right-2.5 inline-flex items-center justify-center min-w-[16px] h-4 px-1 rounded-md bg-sky-500 text-white text-[9px] font-bold font-mono-tabular"
+                    >
+                      1
+                    </span>
+                  )}
+                </span>
                 <span className="text-[10px] tracking-tight whitespace-nowrap">{tab.shortLabel}</span>
               </button>
             );
@@ -1883,6 +1920,8 @@ export default function App() {
       />
 
       {settingsModalElement}
+      {apkInstallModalElement}
+      {adminDataModalElement}
     </div>
   );
 }

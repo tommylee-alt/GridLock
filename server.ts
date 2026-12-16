@@ -164,8 +164,11 @@ function attachMultiplayerServer(httpServer: http.Server) {
 
   const clients = new Map<string, ClientConn>();
   const rooms = new Map<string, ServerRoom>();
-  // pendingInvites: targetId -> { fromId, variant }
-  const pendingInvites = new Map<string, {fromId: string; variant: Variant}>();
+  // pendingInvites: targetId -> { fromId, variant, requestId, expiresAtMs }
+  const pendingInvites = new Map<
+    string,
+    {fromId: string; variant: Variant; requestId?: string; expiresAtMs: number}
+  >();
 
   const broadcastRoom = (room: ServerRoom) => {
     const xClient = clients.get(room.players.X.id);
@@ -201,7 +204,11 @@ function attachMultiplayerServer(httpServer: http.Server) {
       if (inv.fromId === playerId) {
         pendingInvites.delete(targetId);
         const target = clients.get(targetId);
-        sendJson(target?.ws, {type: 'invite:cancelled', fromId: playerId});
+        sendJson(target?.ws, {
+          type: 'invite:cancelled',
+          fromId: playerId,
+          requestId: inv.requestId,
+        });
       }
     }
   };
@@ -271,6 +278,10 @@ function attachMultiplayerServer(httpServer: http.Server) {
       if (type === 'invite:send') {
         const targetId = sanitizeId(msg.targetId);
         const variant: Variant = msg.variant === 'bolt' ? 'bolt' : 'classic';
+        const requestId =
+          typeof msg.requestId === 'string'
+            ? msg.requestId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)
+            : undefined;
         if (!targetId) {
           sendJson(ws, {type: 'error', message: 'Enter a valid Player ID (e.g. XO-4K7M).'});
           return;
@@ -289,13 +300,16 @@ function attachMultiplayerServer(httpServer: http.Server) {
           return;
         }
 
-        pendingInvites.set(targetId, {fromId: sender.playerId, variant});
-        sendJson(ws, {type: 'invite:sent', targetId, targetName: target.name});
+        const expiresAtMs = Date.now() + 120_000;
+        pendingInvites.set(targetId, {fromId: sender.playerId, variant, requestId, expiresAtMs});
+        sendJson(ws, {type: 'invite:sent', targetId, targetName: target.name, variant, requestId});
         sendJson(target.ws, {
           type: 'invite:incoming',
           fromId: sender.playerId,
           fromName: sender.name,
           variant,
+          requestId,
+          expiresAtMs,
         });
         return;
       }
@@ -309,13 +323,24 @@ function attachMultiplayerServer(httpServer: http.Server) {
         const fromId = sanitizeId(msg.fromId);
         const accept = Boolean(msg.accept);
         const pending = pendingInvites.get(sender.playerId);
-        if (!pending || pending.fromId !== fromId) {
+        const challenger = clients.get(fromId);
+        const isPendingValid =
+          pending && pending.fromId === fromId && pending.expiresAtMs > Date.now();
+        const fallbackAcceptOnline =
+          accept && challenger && challenger.ws.readyState === WebSocket.OPEN;
+
+        if (!isPendingValid && !fallbackAcceptOnline) {
+          pendingInvites.delete(sender.playerId);
           sendJson(ws, {type: 'error', message: 'That invite is no longer active.'});
           return;
         }
+        const resolvedVariant: Variant =
+          pending?.variant || (msg.variant === 'bolt' ? 'bolt' : 'classic');
+        const resolvedRequestId =
+          pending?.requestId ||
+          (typeof msg.requestId === 'string' ? msg.requestId : undefined);
         pendingInvites.delete(sender.playerId);
 
-        const challenger = clients.get(fromId);
         if (!challenger || challenger.ws.readyState !== WebSocket.OPEN) {
           sendJson(ws, {type: 'error', message: `Player ${fromId} went offline.`});
           return;
@@ -326,6 +351,7 @@ function attachMultiplayerServer(httpServer: http.Server) {
             type: 'invite:declined',
             byId: sender.playerId,
             byName: sender.name,
+            requestId: resolvedRequestId,
           });
           return;
         }
@@ -336,7 +362,7 @@ function attachMultiplayerServer(httpServer: http.Server) {
         const roomId = `${challenger.playerId}_${sender.playerId}_${Date.now()}`;
         const room: ServerRoom = {
           roomId,
-          variant: pending.variant,
+          variant: resolvedVariant,
           board: Array<CellVal>(9).fill(null),
           history: [],
           currentTurn: 'X',
@@ -441,6 +467,12 @@ function attachMultiplayerServer(httpServer: http.Server) {
   });
 
   const heartbeat = setInterval(() => {
+    const now = Date.now();
+    for (const [targetId, inv] of pendingInvites.entries()) {
+      if (inv.expiresAtMs <= now) {
+        pendingInvites.delete(targetId);
+      }
+    }
     for (const [id, client] of clients.entries()) {
       if (!client.isAlive) {
         clearInvitesFor(id);
@@ -463,6 +495,39 @@ async function startServer() {
   const httpServer = http.createServer(app);
 
   attachMultiplayerServer(httpServer);
+
+  const findLocalApkPath = (): string | null => {
+    const candidates = [
+      path.resolve(__dirname, 'public', 'Gridlock-XO.apk'),
+      path.resolve(__dirname, 'dist', 'Gridlock-XO.apk'),
+      path.resolve(__dirname, 'Gridlock-XO.apk'),
+    ];
+    for (const candidate of candidates) {
+      if (fs.existsSync(candidate)) return candidate;
+    }
+    return null;
+  };
+
+  app.get('/api/apk-status', (_req: Request, res: Response) => {
+    const apkPath = findLocalApkPath();
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    res.json({
+      available: Boolean(apkPath),
+      url: apkPath ? '/Gridlock-XO.apk' : null,
+    });
+  });
+
+  app.get('/Gridlock-XO.apk', (_req: Request, res: Response) => {
+    const apkPath = findLocalApkPath();
+    if (!apkPath) {
+      res.status(404).send('Android APK file is not hosted locally on this server.');
+      return;
+    }
+    res.setHeader('Content-Type', 'application/vnd.android.package-archive');
+    res.setHeader('Content-Disposition', 'attachment; filename="Gridlock-XO.apk"');
+    res.setHeader('Cache-Control', 'no-cache, must-revalidate');
+    res.sendFile(apkPath);
+  });
 
   if (!isProd) {
     const {createServer: createViteServer} = await import('vite');

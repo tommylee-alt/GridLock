@@ -168,7 +168,7 @@ export const OnlinePanel: React.FC<OnlinePanelProps> = ({
             <button
               type="button"
               onClick={handleCopyId}
-              className="min-h-[34px] px-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 flex items-center gap-1 cursor-pointer"
+              className="min-h-[38px] px-3 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 flex items-center gap-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 cursor-pointer"
             >
               {copiedId ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
               <span>{copiedId ? 'Copied' : 'Copy'}</span>
@@ -176,7 +176,7 @@ export const OnlinePanel: React.FC<OnlinePanelProps> = ({
             <button
               type="button"
               onClick={handleShareId}
-              className="min-h-[34px] px-2.5 rounded-lg bg-slate-900 text-white dark:bg-white dark:text-slate-900 text-xs font-medium flex items-center gap-1 cursor-pointer"
+              className="min-h-[38px] px-3 rounded-lg bg-slate-900 text-white dark:bg-white dark:text-slate-900 text-xs font-medium flex items-center gap-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 cursor-pointer"
             >
               <Share2 className="w-3.5 h-3.5" />
               <span>Share</span>
@@ -210,7 +210,7 @@ export const OnlinePanel: React.FC<OnlinePanelProps> = ({
         <div className="rounded-xl border border-emerald-300 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/30 p-4 space-y-2.5">
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-2.5 min-w-0">
-              <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
+              <UserCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" aria-hidden="true" />
               <div className="min-w-0">
                 <p className="text-sm font-semibold text-slate-900 dark:text-white truncate">
                   vs {opponent.name} ({opponent.id})
@@ -298,6 +298,7 @@ export const OnlinePanel: React.FC<OnlinePanelProps> = ({
               </div>
               <div className="flex gap-2">
                 <input
+                  id="online-friend-id-input"
                   type="text"
                   maxLength={12}
                   value={friendIdInput}
@@ -305,8 +306,9 @@ export const OnlinePanel: React.FC<OnlinePanelProps> = ({
                     setFriendIdInput(e.target.value.toUpperCase());
                     if (error) onClearError();
                   }}
+                  aria-label="Friend's Player ID"
                   placeholder="XO-4K7M"
-                  className="flex-1 min-h-[42px] px-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-sm font-mono-tabular uppercase tracking-wider text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-sky-500"
+                  className="flex-1 min-h-[44px] px-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-sm font-mono-tabular uppercase tracking-wider text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-sky-500"
                 />
                 <button
                   type="submit"

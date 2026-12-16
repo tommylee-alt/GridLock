@@ -1,6 +1,7 @@
 import React, {useEffect, useState} from 'react';
 import {
   Check,
+  Database,
   Download,
   Loader2,
   LogOut,
@@ -23,6 +24,7 @@ import type {MatchPreferences} from '../types/game';
 import {renamePlayerUsername} from '../utils/playerDatabase';
 import {ADMIN_EMAIL} from '../utils/remoteConfig';
 import {THEME_PRESETS, type BoardThemeId, type ThemePreset} from '../utils/themePresets';
+import {APP_VERSION} from '../utils/version';
 
 interface SettingsModalProps {
   open: boolean;
@@ -36,9 +38,12 @@ interface SettingsModalProps {
   onCheckForUpdates: () => Promise<boolean>;
   onSyncRemoteConfig: () => Promise<boolean>;
   onPublishDefaultConfig: () => Promise<void>;
+  onBroadcastUpdateNotice: () => Promise<void>;
   onApplyUpdate: () => Promise<void>;
   onUpdatePrefs: (patch: Partial<MatchPreferences>) => void;
   onOpenFeedback: () => void;
+  onOpenApkDownload: () => void;
+  onOpenAdminData: () => void;
   onResetAllStats: () => void;
   onRestoreDefaults: () => void;
   onClose: () => void;
@@ -94,9 +99,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onCheckForUpdates,
   onSyncRemoteConfig,
   onPublishDefaultConfig,
+  onBroadcastUpdateNotice,
   onApplyUpdate,
   onUpdatePrefs,
   onOpenFeedback,
+  onOpenApkDownload,
+  onOpenAdminData,
   onResetAllStats,
   onRestoreDefaults,
   onClose,
@@ -185,6 +193,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     } catch (err) {
       setConfigActionMsg(
         err instanceof Error ? err.message : 'Unable to publish Firestore config defaults.'
+      );
+    } finally {
+      setSeedingConfig(false);
+    }
+  };
+
+  const handleBroadcastUpdate = async () => {
+    setSeedingConfig(true);
+    setConfigActionMsg(null);
+    try {
+      await onBroadcastUpdateNotice();
+      setConfigActionMsg(`Live v${APP_VERSION} update banner broadcast to connected users.`);
+    } catch (err) {
+      setConfigActionMsg(
+        err instanceof Error ? err.message : 'Unable to broadcast update notice.'
       );
     } finally {
       setSeedingConfig(false);
@@ -484,7 +507,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 App Updates &amp; Feedback
               </h3>
               <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                {isInstalled ? 'Installed' : 'Browser'} · {isOnline ? 'Online' : 'Offline'}
+                v{APP_VERSION} · {isInstalled ? 'Installed' : 'Browser'} · {isOnline ? 'Online' : 'Offline'}
               </span>
             </div>
 
@@ -540,6 +563,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </button>
               </div>
 
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenApkDownload();
+                }}
+                className="w-full min-h-[42px] px-4 py-2 rounded-xl border border-emerald-300/80 dark:border-emerald-800/80 bg-emerald-50/70 dark:bg-emerald-950/30 text-xs font-semibold text-emerald-900 dark:text-emerald-200 flex items-center justify-center gap-2 hover:opacity-90 transition cursor-pointer"
+              >
+                <Smartphone className="w-3.5 h-3.5 shrink-0" />
+                <span>Download Android APK (.apk) — Install Anytime</span>
+              </button>
+
               {feedbackEnabled && (
                 <button
                   type="button"
@@ -547,7 +582,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     onClose();
                     onOpenFeedback();
                   }}
-                  className="w-full min-h-[40px] px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-800 dark:text-slate-200 flex items-center justify-center gap-2 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
+                  className="w-full min-h-[42px] px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-800 dark:text-slate-200 flex items-center justify-center gap-2 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
                 >
                   <MessageSquare className="w-3.5 h-3.5 shrink-0 text-sky-500" />
                   <span>Send App Feedback (ID: {prefs.playerId})</span>
@@ -555,15 +590,39 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               )}
 
               {isAdminAccount && (
-                <button
-                  type="button"
-                  disabled={seedingConfig || !isOnline}
-                  onClick={handlePublishDefaults}
-                  className="w-full min-h-[38px] px-4 py-2 rounded-xl border border-amber-300/80 dark:border-amber-700/80 bg-amber-50/70 dark:bg-amber-950/30 text-xs font-semibold text-amber-900 dark:text-amber-200 flex items-center justify-center gap-2 hover:opacity-90 disabled:opacity-50 transition cursor-pointer"
-                >
-                  {seedingConfig ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ShieldCheck className="w-3.5 h-3.5 shrink-0" />}
-                  <span>Sync Default Config Docs to Firestore</span>
-                </button>
+                <div className="space-y-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onOpenAdminData();
+                    }}
+                    className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-sky-300/80 dark:border-sky-700/80 bg-sky-50/70 dark:bg-sky-950/30 text-xs font-semibold text-sky-900 dark:text-sky-200 flex items-center justify-center gap-1.5 hover:opacity-90 transition cursor-pointer"
+                  >
+                    <Database className="w-3.5 h-3.5 shrink-0" />
+                    <span>Open Data Manager (Users &amp; Feedbacks)</span>
+                  </button>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      disabled={seedingConfig || !isOnline}
+                      onClick={handleBroadcastUpdate}
+                      className="min-h-[38px] px-3 py-2 rounded-xl border border-indigo-300/80 dark:border-indigo-700/80 bg-indigo-50/70 dark:bg-indigo-950/30 text-xs font-semibold text-indigo-900 dark:text-indigo-200 flex items-center justify-center gap-1.5 hover:opacity-90 disabled:opacity-50 transition cursor-pointer"
+                    >
+                      {seedingConfig ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5 shrink-0" />}
+                      <span>Notify Update (v{APP_VERSION})</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={seedingConfig || !isOnline}
+                      onClick={handlePublishDefaults}
+                      className="min-h-[38px] px-3 py-2 rounded-xl border border-amber-300/80 dark:border-amber-700/80 bg-amber-50/70 dark:bg-amber-950/30 text-xs font-semibold text-amber-900 dark:text-amber-200 flex items-center justify-center gap-1.5 hover:opacity-90 disabled:opacity-50 transition cursor-pointer"
+                    >
+                      {seedingConfig ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ShieldCheck className="w-3.5 h-3.5 shrink-0" />}
+                      <span>Sync Default Config</span>
+                    </button>
+                  </div>
+                </div>
               )}
 
               {(updateCheckMessage || configActionMsg) && (

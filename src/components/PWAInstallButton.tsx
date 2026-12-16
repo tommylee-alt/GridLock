@@ -1,8 +1,16 @@
 import React, {useEffect, useState} from 'react';
-import {Download, Monitor, Smartphone, X} from 'lucide-react';
+import {CheckCircle2, Download, Monitor, Smartphone, X} from 'lucide-react';
 import {usePWAInstall} from '../hooks/usePWAInstall';
 
-export const PWAInstallButton: React.FC = () => {
+interface PWAInstallButtonProps {
+  alwaysShow?: boolean;
+  label?: string;
+}
+
+export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
+  alwaysShow = false,
+  label = 'Install',
+}) => {
   const {isInstallable, isInstalled, isIOS, isAndroid, isDesktop, isMacSafari, install} = usePWAInstall();
   const [showGuide, setShowGuide] = useState(false);
 
@@ -17,7 +25,7 @@ export const PWAInstallButton: React.FC = () => {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [showGuide]);
 
-  if (isInstalled) {
+  if (isInstalled && !alwaysShow) {
     return null;
   }
 
@@ -29,7 +37,7 @@ export const PWAInstallButton: React.FC = () => {
     setShowGuide(true);
   };
 
-  if (!isInstallable && !isIOS && !isAndroid && !isDesktop) {
+  if (!alwaysShow && !isInstallable && !isIOS && !isAndroid && !isDesktop) {
     return null;
   }
 
@@ -38,10 +46,10 @@ export const PWAInstallButton: React.FC = () => {
       <button
         type="button"
         onClick={handleClick}
-        className="inline-flex items-center gap-2 min-h-[40px] px-3.5 py-2 rounded-xl bg-slate-900 text-white dark:bg-white dark:text-slate-900 text-xs font-semibold tracking-tight hover:opacity-90 active:scale-[0.98] transition whitespace-nowrap shrink-0 cursor-pointer"
+        className="inline-flex items-center gap-2 min-h-[44px] px-4 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-sm font-semibold tracking-tight hover:bg-slate-50 dark:hover:bg-slate-800 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 transition whitespace-nowrap shrink-0 cursor-pointer"
       >
         <Download className="w-4 h-4 shrink-0" />
-        <span>Install App</span>
+        <span>{isInstalled && alwaysShow ? 'Installed App' : label}</span>
       </button>
 
       {showGuide && (
@@ -58,18 +66,28 @@ export const PWAInstallButton: React.FC = () => {
             <div className="flex items-start justify-between gap-4">
               <div className="flex items-center gap-3">
                 <div className="w-10 h-10 rounded-xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-900 dark:text-white shrink-0">
-                  {isDesktop ? <Monitor className="w-5 h-5" /> : <Smartphone className="w-5 h-5" />}
+                  {isInstalled ? (
+                    <CheckCircle2 className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
+                  ) : isDesktop ? (
+                    <Monitor className="w-5 h-5" />
+                  ) : (
+                    <Smartphone className="w-5 h-5" />
+                  )}
                 </div>
                 <div>
                   <h3 id="install-guide-title" className="font-display text-lg font-bold text-slate-900 dark:text-white">
-                    {isIOS
-                      ? 'Install on iPhone or iPad'
-                      : isAndroid
-                        ? 'Install on Android'
-                        : 'Install on Desktop'}
+                    {isInstalled
+                      ? 'App Already Installed'
+                      : isIOS
+                        ? 'Install on iPhone or iPad'
+                        : isAndroid
+                          ? 'Install on Android'
+                          : 'Install on Desktop'}
                   </h3>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Works offline in its own app window
+                    {isInstalled
+                      ? 'Launch from your device home screen or app dock'
+                      : 'Works offline in its own app window'}
                   </p>
                 </div>
               </div>
@@ -77,13 +95,19 @@ export const PWAInstallButton: React.FC = () => {
                 type="button"
                 onClick={() => setShowGuide(false)}
                 aria-label="Close install instructions"
-                className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            {isIOS ? (
+            {isInstalled ? (
+              <div className="mt-5 space-y-2.5 text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
+                <p>
+                  Gridlock XO is already installed as an app on this browser/device. Look for the <strong>Gridlock XO</strong> icon on your Home Screen, Dock, or Apps menu, or use <strong>Open App</strong> on this page anytime.
+                </p>
+              </div>
+            ) : isIOS ? (
               <ol className="mt-5 space-y-3 text-sm text-slate-700 dark:text-slate-300">
                 <li>1. Tap the <strong>Share</strong> icon in the Safari toolbar.</li>
                 <li>2. Scroll down and select <strong>Add to Home Screen</strong>.</li>

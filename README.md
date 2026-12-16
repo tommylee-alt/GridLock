@@ -1,6 +1,6 @@
 # Gridlock XO
 
-Offline-ready Tic-Tac-Toe app with Solo AI (Casual, Clever, Grandmaster), Pass & Play, Web Bluetooth BLE pairing, and Two-Phone Direct Link (WebRTC).
+Offline-ready Tic-Tac-Toe app with Solo AI (Casual, Clever, Grandmaster), Pass & Play, Android Device Bluetooth, Online Player IDs, and Two-Phone Direct Link (WebRTC).
 
 ## Download Android APK from GitHub
 

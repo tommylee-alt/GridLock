@@ -89,7 +89,7 @@ export const P2PPanel: React.FC<P2PPanelProps> = ({
       <div className="rounded-xl border border-emerald-300 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/30 p-4 space-y-2.5">
         <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
-            <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
+            <Link2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" aria-hidden="true" />
             <div>
               <p className="text-sm font-semibold text-slate-900 dark:text-white">
                 Direct Link Active
@@ -239,8 +239,9 @@ export const P2PPanel: React.FC<P2PPanelProps> = ({
                     type="text"
                     value={inputCode}
                     onChange={(e) => setInputCode(e.target.value)}
+                    aria-label="Friend's Reply Code"
                     placeholder="Paste GA-... reply code"
-                    className="flex-1 min-h-[42px] px-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-xs font-mono-tabular text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-sky-500"
+                    className="flex-1 min-h-[44px] px-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-xs font-mono-tabular text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-sky-500"
                   />
                   <button
                     type="button"
@@ -281,8 +282,9 @@ export const P2PPanel: React.FC<P2PPanelProps> = ({
                   type="text"
                   value={inputCode}
                   onChange={(e) => setInputCode(e.target.value)}
+                  aria-label="Invite code or link"
                   placeholder="Or paste GX-... code / link"
-                  className="flex-1 min-h-[42px] px-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-xs font-mono-tabular text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-sky-500"
+                  className="flex-1 min-h-[44px] px-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-xs font-mono-tabular text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-sky-500"
                 />
                 <button
                   type="button"

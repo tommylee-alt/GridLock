@@ -1,8 +1,8 @@
 {
   "entities": {
-    "PlayerProfile": {
-      "title": "PlayerProfile",
-      "description": "Public player profile, unique XO-XXXX ID, live ranking score, and match streaks.",
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Segmented user profile storing unique XO-XXXX ID, username handle, live ranking score, and streaks.",
       "type": "object",
       "properties": {
         "playerId": {
@@ -53,6 +53,17 @@
           "type": "integer",
           "description": "Dynamic skill rating starting at 1000"
         },
+        "lastMode": {
+          "type": "string",
+          "enum": ["ai", "local", "online", "bluetooth", "p2p"],
+          "maxLength": 16,
+          "description": "Most recent ranked match mode played"
+        },
+        "appVersion": {
+          "type": "string",
+          "maxLength": 32,
+          "description": "Latest app version synced by this user"
+        },
         "ownerUid": {
           "type": "string",
           "maxLength": 128,
@@ -61,7 +72,7 @@
         "createdAt": {
           "type": "string",
           "format": "date-time",
-          "description": "Server timestamp when profile was registered"
+          "description": "Server timestamp when user profile was registered"
         },
         "updatedAt": {
           "type": "string",
@@ -80,6 +91,119 @@
         "currentStreak",
         "bestStreak",
         "rankScore",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserMatchRecord": {
+      "title": "UserMatchRecord",
+      "description": "Per-user match outcome log nested under /users/{playerId}/matches for clean audit history.",
+      "type": "object",
+      "properties": {
+        "playerId": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^XO-[A-Z0-9]{4}$"
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["ai", "online", "bluetooth", "p2p"],
+          "maxLength": 16
+        },
+        "variant": {
+          "type": "string",
+          "enum": ["classic", "bolt"],
+          "maxLength": 16
+        },
+        "outcome": {
+          "type": "string",
+          "enum": ["win", "loss", "draw"],
+          "maxLength": 12
+        },
+        "aiDifficulty": {
+          "type": "string",
+          "enum": ["casual", "clever", "tactician", "grandmaster"],
+          "maxLength": 20
+        },
+        "rankDelta": {
+          "type": "integer"
+        },
+        "rankAfter": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "playerId",
+        "mode",
+        "variant",
+        "outcome",
+        "rankDelta",
+        "rankAfter",
+        "createdAt"
+      ]
+    },
+    "MatchRequest": {
+      "title": "MatchRequest",
+      "description": "Real-time online match invite stored under /users/{playerId}/requests with TTL and explicit handled status cleanup.",
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 64
+        },
+        "fromId": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^XO-[A-Z0-9]{4}$"
+        },
+        "fromName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16
+        },
+        "toId": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^XO-[A-Z0-9]{4}$"
+        },
+        "variant": {
+          "type": "string",
+          "enum": ["classic", "bolt"],
+          "maxLength": 16
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "accepted", "declined", "cancelled", "expired"],
+          "maxLength": 16
+        },
+        "expiresAtMs": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "requestId",
+        "fromId",
+        "fromName",
+        "toId",
+        "variant",
+        "status",
+        "expiresAtMs",
         "createdAt",
         "updatedAt"
       ]
@@ -108,9 +232,9 @@
       },
       "required": ["usernameSlug", "playerId", "createdAt"]
     },
-    "FeedbackSubmission": {
-      "title": "FeedbackSubmission",
-      "description": "User feedback submitted from the online launch site or inside the app, linked to Player ID.",
+    "FeedbackEntry": {
+      "title": "FeedbackEntry",
+      "description": "User feedback entry stored in the dedicated feedbacks segment with triage status.",
       "type": "object",
       "properties": {
         "playerId": {
@@ -151,11 +275,24 @@
           "type": "string",
           "maxLength": 32
         },
+        "status": {
+          "type": "string",
+          "enum": ["open", "reviewed", "resolved"],
+          "maxLength": 16
+        },
+        "adminNote": {
+          "type": "string",
+          "maxLength": 500
+        },
         "ownerUid": {
           "type": "string",
           "maxLength": 128
         },
         "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
           "type": "string",
           "format": "date-time"
         }
@@ -168,7 +305,9 @@
         "message",
         "source",
         "platform",
-        "createdAt"
+        "status",
+        "createdAt",
+        "updatedAt"
       ]
     },
     "ConfigAiSettings": {
@@ -255,6 +394,7 @@
         "tone": { "type": "string", "enum": ["info", "warning", "update"] },
         "ctaLabel": { "type": "string", "maxLength": 40 },
         "ctaUrl": { "type": "string", "maxLength": 256 },
+        "apkUrl": { "type": "string", "maxLength": 512 },
         "dismissible": { "type": "boolean" },
         "remindOnReopen": { "type": "boolean" },
         "featureFlags": {
@@ -269,24 +409,46 @@
         },
         "updatedAt": { "type": "string", "format": "date-time" }
       }
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Role marker document granting admin privileges to a Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "role": { "type": "string", "maxLength": 32 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["role"]
     }
   },
   "firestore": {
-    "/players/{playerId}": {
-      "schema": { "$ref": "#/entities/PlayerProfile" },
-      "description": "Public leaderboard profiles, unique Player IDs, rankings, and streaks."
+    "/users/{playerId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Primary users segment: unique XO-XXXX profiles, live rankings, and streaks."
+    },
+    "/users/{playerId}/matches/{matchId}": {
+      "schema": { "$ref": "#/entities/UserMatchRecord" },
+      "description": "Nested user match history log segmented inside each user document."
+    },
+    "/users/{playerId}/requests/{requestId}": {
+      "schema": { "$ref": "#/entities/MatchRequest" },
+      "description": "Real-time incoming match requests for each user with expiration and handled cleanup."
     },
     "/usernames/{usernameSlug}": {
       "schema": { "$ref": "#/entities/UsernameClaim" },
       "description": "Unique username reservation index enforcing one owner per username."
     },
-    "/feedback/{feedbackId}": {
-      "schema": { "$ref": "#/entities/FeedbackSubmission" },
-      "description": "User feedback entries submitted from the online site or installed app."
+    "/feedbacks/{feedbackId}": {
+      "schema": { "$ref": "#/entities/FeedbackEntry" },
+      "description": "Dedicated feedbacks segment with category, source, platform, and admin triage status."
     },
     "/config/{docId}": {
       "schema": { "$ref": "#/entities/ConfigAiSettings" },
-      "description": "Public live remote config documents: aiSettings, themes, and announcements."
+      "description": "Live remote config segment: aiSettings, themes, and announcements."
+    },
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Admin role segment managed by Firebase Auth UID."
     }
   }
 }

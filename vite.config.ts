@@ -17,7 +17,7 @@ export default defineConfig(() => {
           id: '/',
           name: 'Gridlock XO',
           short_name: 'Gridlock XO',
-          description: 'Installable offline & online Tic-Tac-Toe app for desktop and mobile with smart AI, Pass & Play, Web Bluetooth, and Direct Link.',
+          description: 'Installable offline & online Tic-Tac-Toe app for desktop and mobile with smart AI, Pass & Play, Device Bluetooth, and Direct Link.',
           theme_color: '#0F172A',
           background_color: '#0F172A',
           display: 'standalone',
@@ -84,7 +84,7 @@ export default defineConfig(() => {
           ],
         },
         devOptions: {
-          enabled: true,
+          enabled: process.env.DISABLE_HMR !== 'true',
           type: 'module',
         },
       }),

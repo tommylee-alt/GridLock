@@ -117,19 +117,31 @@ public class NativeBluetoothPlugin extends Plugin {
     @SuppressLint("MissingPermission")
     public void isAvailable(PluginCall call) {
         BluetoothAdapter adapter = getAdapter();
-        JSObject ret = new JSObject();
-        ret.put("supported", adapter != null);
-        ret.put("enabled", adapter != null && adapter.isEnabled());
-        ret.put("hasPermissions", hasBluetoothPermissions());
+        boolean perms = hasBluetoothPermissions();
+        boolean enabled = adapter != null && adapter.isEnabled();
+        boolean discoverable = false;
+        boolean isDiscovering = false;
         String localName = "Android Device";
-        if (adapter != null && (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || hasBluetoothPermissions())) {
+
+        if (adapter != null && (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || perms)) {
             try {
                 if (adapter.getName() != null && !adapter.getName().trim().isEmpty()) {
                     localName = adapter.getName().trim();
                 }
+                if (enabled) {
+                    discoverable = adapter.getScanMode() == BluetoothAdapter.SCAN_MODE_CONNECTABLE_DISCOVERABLE;
+                    isDiscovering = adapter.isDiscovering();
+                }
             } catch (SecurityException ignored) {
             }
         }
+
+        JSObject ret = new JSObject();
+        ret.put("supported", adapter != null);
+        ret.put("enabled", enabled);
+        ret.put("hasPermissions", perms);
+        ret.put("discoverable", discoverable);
+        ret.put("isDiscovering", isDiscovering);
         ret.put("deviceName", localName);
         call.resolve(ret);
     }
@@ -303,7 +315,11 @@ public class NativeBluetoothPlugin extends Plugin {
             }
             boolean started = adapter.startDiscovery();
             if (!started) {
-                call.reject("Bluetooth discovery could not start. Verify Bluetooth and Location are enabled.");
+                if (!isLocationEnabled()) {
+                    call.reject("Turn on phone Location service so Android can discover nearby Bluetooth devices.");
+                } else {
+                    call.reject("Bluetooth discovery could not start. Verify Bluetooth is enabled and retry.");
+                }
                 return;
             }
             JSObject ret = new JSObject();

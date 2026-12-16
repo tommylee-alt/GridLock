@@ -1,8 +1,7 @@
 import type {Player, RuleVariant} from '../types/game';
 
 export const CLASSIC_SPP_UUID = '00001101-0000-1000-8000-00805f9b34fb';
-export const TTT_BLE_SERVICE_UUID = 'e5c40001-7b2a-4c3f-9d1a-8f5b2e1c0001';
-export const TTT_BLE_CHAR_UUID = 'e5c40002-7b2a-4c3f-9d1a-8f5b2e1c0002';
+export const APP_OPEN_RFCOMM_UUID = 'e5c40001-7b2a-4c3f-9d1a-8f5b2e1c0001';
 
 export type GamePacket =
   | {type: 'move'; index: number; player: Player}
@@ -71,9 +70,9 @@ export function decodePacket(raw: string): GamePacket | null {
   return null;
 }
 
-export interface BleSession {
+export interface NativeBluetoothSession {
   deviceName: string;
-  transportLabel?: string;
+  transportLabel: string;
   sendPacket: (packet: GamePacket) => Promise<void>;
   disconnect: () => void;
 }
@@ -84,6 +83,17 @@ export interface NativeBluetoothDeviceInfo {
   bonded: boolean;
 }
 
+export interface NativeBluetoothHardwareStatus {
+  supported: boolean;
+  enabled: boolean;
+  hasPermissions: boolean;
+  discoverable: boolean;
+  isDiscovering: boolean;
+  deviceName: string;
+}
+
+export type BluetoothPlatformKind = 'native-android' | 'web-browser';
+
 interface PluginListenerHandle {
   remove: () => Promise<void>;
 }
@@ -93,6 +103,8 @@ interface NativeBluetoothPluginInterface {
     supported: boolean;
     enabled: boolean;
     hasPermissions: boolean;
+    discoverable?: boolean;
+    isDiscovering?: boolean;
     deviceName: string;
   }>;
   ensurePermissions: () => Promise<{granted: boolean}>;
@@ -137,12 +149,31 @@ export function isNativeBluetoothAvailable(): boolean {
   return getNativePlugin() !== null;
 }
 
-export async function getNativeBluetoothStatus() {
+export function getBluetoothPlatformContext(): BluetoothPlatformKind {
+  return isNativeBluetoothAvailable() ? 'native-android' : 'web-browser';
+}
+
+export async function getNativeBluetoothStatus(): Promise<NativeBluetoothHardwareStatus> {
   const plugin = getNativePlugin();
   if (!plugin) {
-    return {supported: false, enabled: false, hasPermissions: false, deviceName: ''};
+    return {
+      supported: false,
+      enabled: false,
+      hasPermissions: false,
+      discoverable: false,
+      isDiscovering: false,
+      deviceName: '',
+    };
   }
-  return plugin.isAvailable();
+  const raw = await plugin.isAvailable();
+  return {
+    supported: Boolean(raw.supported),
+    enabled: Boolean(raw.enabled),
+    hasPermissions: Boolean(raw.hasPermissions),
+    discoverable: Boolean(raw.discoverable),
+    isDiscovering: Boolean(raw.isDiscovering),
+    deviceName: raw.deviceName || 'Android Device',
+  };
 }
 
 export async function ensureNativeBluetoothPermissions(): Promise<boolean> {
@@ -175,10 +206,12 @@ export async function listNativePairedDevices(): Promise<NativeBluetoothDeviceIn
   return Array.isArray(res?.devices) ? res.devices : [];
 }
 
-export async function pairNativeBluetoothDevice(address: string): Promise<{initiated: boolean; alreadyBonded: boolean}> {
+export async function pairNativeBluetoothDevice(
+  address: string
+): Promise<{initiated: boolean; alreadyBonded: boolean}> {
   const plugin = getNativePlugin();
   if (!plugin) {
-    throw new Error('Native device Bluetooth is only available in the installed Android app.');
+    throw new Error('Device-native Bluetooth is only active inside the Android APK.');
   }
   const granted = await ensureNativeBluetoothPermissions();
   if (!granted) {
@@ -253,14 +286,14 @@ export async function startNativeDeviceScan(options: {
 }
 
 export async function startNativeBluetoothHost(options: {
-  onConnected: (session: BleSession) => void;
+  onConnected: (session: NativeBluetoothSession) => void;
   onPacket: (packet: GamePacket) => void;
   onDisconnect: () => void;
   onError: (message: string) => void;
 }): Promise<{cancelHosting: () => void}> {
   const plugin = getNativePlugin();
   if (!plugin) {
-    throw new Error('Native device Bluetooth is only available in the installed Android app.');
+    throw new Error('Device-native Bluetooth is only active inside the Android APK.');
   }
 
   if (activeNativeSessionCleanup) {
@@ -316,7 +349,8 @@ export async function startNativeBluetoothHost(options: {
       plugin.addListener('connectionError', (payload) => {
         if (disposed) return;
         cleanupListeners().catch(() => {});
-        const msg = typeof payload.message === 'string' ? payload.message : 'Bluetooth host interrupted.';
+        const msg =
+          typeof payload.message === 'string' ? payload.message : 'Bluetooth host interrupted.';
         options.onError(msg);
       })
     )
@@ -327,10 +361,12 @@ export async function startNativeBluetoothHost(options: {
       plugin.addListener('connected', (payload) => {
         if (disposed) return;
         const deviceName =
-          typeof payload.deviceName === 'string' && payload.deviceName ? payload.deviceName : 'Bluetooth Friend';
-        const session: BleSession = {
+          typeof payload.deviceName === 'string' && payload.deviceName
+            ? payload.deviceName
+            : 'Bluetooth Friend';
+        const session: NativeBluetoothSession = {
           deviceName,
-          transportLabel: 'Device Bluetooth (Classic SPP)',
+          transportLabel: 'Device Bluetooth (Android RFCOMM)',
           sendPacket: async (packet) => {
             await plugin.sendPacket({data: encodePacket(packet)});
           },
@@ -363,10 +399,10 @@ export async function connectNativeBluetoothDevice(options: {
   address: string;
   onPacket: (packet: GamePacket) => void;
   onDisconnect: () => void;
-}): Promise<BleSession> {
+}): Promise<NativeBluetoothSession> {
   const plugin = getNativePlugin();
   if (!plugin) {
-    throw new Error('Native device Bluetooth is only available in the installed Android app.');
+    throw new Error('Device-native Bluetooth is only active inside the Android APK.');
   }
 
   if (activeNativeSessionCleanup) {
@@ -421,7 +457,7 @@ export async function connectNativeBluetoothDevice(options: {
     const result = await plugin.connectToDevice({address: options.address});
     return {
       deviceName: result.deviceName || 'Bluetooth Friend',
-      transportLabel: 'Device Bluetooth (Classic SPP)',
+      transportLabel: 'Device Bluetooth (Android RFCOMM)',
       sendPacket: async (packet) => {
         await plugin.sendPacket({data: encodePacket(packet)});
       },
@@ -434,282 +470,4 @@ export async function connectNativeBluetoothDevice(options: {
     await cleanupListeners();
     throw err;
   }
-}
-
-// Desktop OS Bluetooth Serial Port (Classic SPP via Web Serial API)
-interface SerialPortLike {
-  readable: ReadableStream<Uint8Array> | null;
-  writable: WritableStream<Uint8Array> | null;
-  open: (options: {baudRate: number}) => Promise<void>;
-  close: () => Promise<void>;
-  addEventListener?: (type: string, listener: () => void) => void;
-  removeEventListener?: (type: string, listener: () => void) => void;
-}
-
-interface SerialNavigatorLike {
-  serial?: {
-    requestPort: (options?: {
-      filters?: Array<{bluetoothServiceClassId?: string}>;
-      allowedBluetoothServiceClassIds?: string[];
-    }) => Promise<SerialPortLike>;
-  };
-}
-
-export function isBluetoothSerialSupported(): boolean {
-  if (typeof navigator === 'undefined') return false;
-  const nav = navigator as unknown as SerialNavigatorLike;
-  return Boolean(nav.serial && typeof nav.serial.requestPort === 'function');
-}
-
-export async function connectBluetoothSerialSession(options: {
-  onPacket: (packet: GamePacket) => void;
-  onDisconnect: () => void;
-}): Promise<BleSession> {
-  if (!isBluetoothSerialSupported()) {
-    throw new Error('System Bluetooth Serial is supported in Chrome or Edge on desktop.');
-  }
-
-  const nav = navigator as unknown as SerialNavigatorLike;
-  let port: SerialPortLike;
-  try {
-    port = await nav.serial!.requestPort({
-      allowedBluetoothServiceClassIds: [CLASSIC_SPP_UUID],
-    });
-  } catch (err) {
-    if (err instanceof DOMException && err.name === 'NotFoundError') {
-      throw new Error('No Bluetooth serial port selected.');
-    }
-    port = await nav.serial!.requestPort();
-  }
-
-  try {
-    await port.open({baudRate: 115200});
-  } catch {
-    await port.open({baudRate: 9600});
-  }
-
-  const decoder = new TextDecoder();
-  const encoder = new TextEncoder();
-  const reader = port.readable?.getReader() ?? null;
-  const writer = port.writable?.getWriter() ?? null;
-  let closedByUser = false;
-  let buffer = '';
-
-  const handleDisconnect = () => {
-    if (!closedByUser) {
-      closedByUser = true;
-      options.onDisconnect();
-    }
-  };
-  port.addEventListener?.('disconnect', handleDisconnect);
-
-  if (reader) {
-    void (async () => {
-      try {
-        while (!closedByUser) {
-          const {value, done} = await reader.read();
-          if (done) break;
-          if (!value) continue;
-          buffer += decoder.decode(value, {stream: true});
-          const lines = buffer.split(/\r?\n/);
-          buffer = lines.pop() ?? '';
-          for (const line of lines) {
-            const parsed = decodePacket(line);
-            if (parsed) {
-              options.onPacket(parsed);
-            }
-          }
-        }
-      } catch {
-        // Port closed or dropped
-      } finally {
-        handleDisconnect();
-      }
-    })();
-  }
-
-  return {
-    deviceName: 'Paired Bluetooth Device',
-    transportLabel: 'System Bluetooth (Serial SPP)',
-    sendPacket: async (packet) => {
-      if (!writer) {
-        throw new Error('Bluetooth serial port is not writable.');
-      }
-      await writer.write(encoder.encode(`${encodePacket(packet)}\n`));
-    },
-    disconnect: () => {
-      closedByUser = true;
-      port.removeEventListener?.('disconnect', handleDisconnect);
-      void (async () => {
-        try {
-          await reader?.cancel();
-          reader?.releaseLock();
-        } catch {
-          // Ignore
-        }
-        try {
-          await writer?.close();
-          writer?.releaseLock();
-        } catch {
-          // Ignore
-        }
-        try {
-          await port.close();
-        } catch {
-          // Ignore
-        }
-      })();
-    },
-  };
-}
-
-// Browser Web Bluetooth BLE GATT Fallback
-interface WebBluetoothCharacteristic extends EventTarget {
-  value?: DataView;
-  startNotifications: () => Promise<WebBluetoothCharacteristic>;
-  writeValueWithResponse?: (value: BufferSource) => Promise<void>;
-  writeValueWithoutResponse?: (value: BufferSource) => Promise<void>;
-  writeValue?: (value: BufferSource) => Promise<void>;
-}
-
-interface WebBluetoothService {
-  getCharacteristic: (uuid: string) => Promise<WebBluetoothCharacteristic>;
-}
-
-interface WebBluetoothServer {
-  connected: boolean;
-  connect: () => Promise<WebBluetoothServer>;
-  disconnect: () => void;
-  getPrimaryService: (uuid: string) => Promise<WebBluetoothService>;
-}
-
-interface WebBluetoothDevice extends EventTarget {
-  id: string;
-  name?: string;
-  gatt?: WebBluetoothServer;
-}
-
-interface WebBluetoothNavigator {
-  bluetooth?: {
-    getAvailability?: () => Promise<boolean>;
-    requestDevice: (options: {
-      filters?: Array<{services: string[]}>;
-      acceptAllDevices?: boolean;
-      optionalServices?: string[];
-    }) => Promise<WebBluetoothDevice>;
-  };
-}
-
-export function isWebBluetoothSupported(): boolean {
-  if (typeof navigator === 'undefined') return false;
-  const nav = navigator as unknown as WebBluetoothNavigator;
-  return Boolean(nav.bluetooth && typeof nav.bluetooth.requestDevice === 'function');
-}
-
-export async function checkBrowserBluetoothAvailability(): Promise<boolean> {
-  if (!isWebBluetoothSupported()) return false;
-  const nav = navigator as unknown as WebBluetoothNavigator;
-  if (typeof nav.bluetooth?.getAvailability === 'function') {
-    try {
-      return await nav.bluetooth.getAvailability();
-    } catch {
-      return true;
-    }
-  }
-  return true;
-}
-
-export async function connectBleSession(options: {
-  filterByService: boolean;
-  onPacket: (packet: GamePacket) => void;
-  onDisconnect: () => void;
-}): Promise<BleSession> {
-  if (!isWebBluetoothSupported()) {
-    throw new Error('Web Bluetooth is not supported on this browser.');
-  }
-
-  const nav = navigator as unknown as WebBluetoothNavigator;
-  const device = await nav.bluetooth!.requestDevice(
-    options.filterByService
-      ? {
-          filters: [{services: [TTT_BLE_SERVICE_UUID]}],
-        }
-      : {
-          acceptAllDevices: true,
-          optionalServices: [TTT_BLE_SERVICE_UUID],
-        }
-  );
-
-  if (!device.gatt) {
-    throw new Error('Selected Bluetooth device does not expose a GATT server.');
-  }
-
-  const server = await device.gatt.connect();
-  const service = await server.getPrimaryService(TTT_BLE_SERVICE_UUID);
-  const characteristic = await service.getCharacteristic(TTT_BLE_CHAR_UUID);
-
-  const decoder = new TextDecoder();
-  const encoder = new TextEncoder();
-  let bleBuffer = '';
-
-  const handleNotification = (event: Event) => {
-    const target = event.target as WebBluetoothCharacteristic;
-    if (!target.value) return;
-    const chunk = decoder.decode(target.value);
-    if (chunk.includes('\n')) {
-      bleBuffer += chunk;
-      const lines = bleBuffer.split(/\r?\n/);
-      bleBuffer = lines.pop() ?? '';
-      for (const line of lines) {
-        const packet = decodePacket(line);
-        if (packet) options.onPacket(packet);
-      }
-    } else {
-      const packet = decodePacket(chunk);
-      if (packet) {
-        options.onPacket(packet);
-      } else {
-        bleBuffer += chunk;
-      }
-    }
-  };
-
-  characteristic.addEventListener('characteristicvaluechanged', handleNotification);
-  await characteristic.startNotifications();
-
-  const handleDisconnected = () => {
-    characteristic.removeEventListener('characteristicvaluechanged', handleNotification);
-    device.removeEventListener('gattserverdisconnected', handleDisconnected);
-    options.onDisconnect();
-  };
-
-  device.addEventListener('gattserverdisconnected', handleDisconnected);
-
-  return {
-    deviceName: device.name || 'Bluetooth Peer',
-    transportLabel: 'Browser BLE (GATT)',
-    sendPacket: async (packet) => {
-      const payload = encoder.encode(`${encodePacket(packet)}\n`);
-      if (characteristic.writeValueWithResponse) {
-        await characteristic.writeValueWithResponse(payload);
-      } else if (characteristic.writeValueWithoutResponse) {
-        await characteristic.writeValueWithoutResponse(payload);
-      } else if (characteristic.writeValue) {
-        await characteristic.writeValue(payload);
-      } else {
-        throw new Error('Bluetooth characteristic is not writable.');
-      }
-    },
-    disconnect: () => {
-      try {
-        characteristic.removeEventListener('characteristicvaluechanged', handleNotification);
-        device.removeEventListener('gattserverdisconnected', handleDisconnected);
-        if (device.gatt?.connected) {
-          device.gatt.disconnect();
-        }
-      } catch {
-        // Ignore cleanup errors
-      }
-    },
-  };
 }

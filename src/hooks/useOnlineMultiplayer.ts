@@ -1,5 +1,11 @@
 import {useCallback, useEffect, useRef, useState} from 'react';
 import type {IncomingOnlineChallenge, OnlineRoomSnapshot, RuleVariant} from '../types/game';
+import {
+  cleanupStaleMatchRequests,
+  createMatchRequestDoc,
+  markMatchRequestHandled,
+  subscribeIncomingMatchRequests,
+} from '../utils/playerDatabase';
 import {normalizePlayerId} from '../utils/storageMigration';
 
 export type OnlineSocketStatus = 'offline' | 'connecting' | 'ready';
@@ -15,6 +21,7 @@ export function useOnlineMultiplayer(options: {
   playerId: string;
   playerName: string;
   isOnline: boolean;
+  onIncomingInviteAlert?: (challenge: IncomingOnlineChallenge) => void;
   onRoomUpdated?: (room: OnlineRoomSnapshot) => void;
   onOpponentLeft?: (message: string) => void;
 }) {
@@ -23,7 +30,12 @@ export function useOnlineMultiplayer(options: {
   const attemptRef = useRef(0);
   const playerIdRef = useRef(options.playerId);
   const playerNameRef = useRef(options.playerName);
+  const outgoingReqRef = useRef<{requestId: string; targetId: string} | null>(null);
+  const handledReqIdsRef = useRef<Set<string>>(new Set());
+  const alertedKeysRef = useRef<Set<string>>(new Set());
+
   const callbacksRef = useRef({
+    onIncomingInviteAlert: options.onIncomingInviteAlert,
     onRoomUpdated: options.onRoomUpdated,
     onOpponentLeft: options.onOpponentLeft,
   });
@@ -43,10 +55,11 @@ export function useOnlineMultiplayer(options: {
 
   useEffect(() => {
     callbacksRef.current = {
+      onIncomingInviteAlert: options.onIncomingInviteAlert,
       onRoomUpdated: options.onRoomUpdated,
       onOpponentLeft: options.onOpponentLeft,
     };
-  }, [options.onRoomUpdated, options.onOpponentLeft]);
+  }, [options.onIncomingInviteAlert, options.onRoomUpdated, options.onOpponentLeft]);
 
   const [wsStatus, setWsStatus] = useState<OnlineSocketStatus>('offline');
   const [onlineCount, setOnlineCount] = useState(0);
@@ -54,6 +67,19 @@ export function useOnlineMultiplayer(options: {
   const [incomingChallenge, setIncomingChallenge] = useState<IncomingOnlineChallenge | null>(null);
   const [outgoingInvite, setOutgoingInvite] = useState<{targetId: string; targetName: string} | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  const incomingChallengeRef = useRef<IncomingOnlineChallenge | null>(null);
+  incomingChallengeRef.current = incomingChallenge;
+
+  const notifyIncomingOnce = useCallback((challenge: IncomingOnlineChallenge) => {
+    const dedupKey = challenge.requestId || `${challenge.fromId}:${challenge.variant}`;
+    if (handledReqIdsRef.current.has(dedupKey)) return;
+    setIncomingChallenge(challenge);
+    if (!alertedKeysRef.current.has(dedupKey)) {
+      alertedKeysRef.current.add(dedupKey);
+      callbacksRef.current.onIncomingInviteAlert?.(challenge);
+    }
+  }, []);
 
   const sendPayload = useCallback((payload: unknown): boolean => {
     if (wsRef.current?.readyState !== WebSocket.OPEN) {
@@ -63,6 +89,50 @@ export function useOnlineMultiplayer(options: {
     return true;
   }, []);
 
+  // Firestore real-time match request listener + automatic stale/expired cleanup
+  useEffect(() => {
+    if (!options.isOnline || !options.playerId) return;
+
+    void cleanupStaleMatchRequests(options.playerId);
+
+    const unsub = subscribeIncomingMatchRequests(options.playerId, (requests) => {
+      const next = requests.find(
+        (r) =>
+          !handledReqIdsRef.current.has(r.requestId) &&
+          r.fromId !== options.playerId &&
+          r.expiresAtMs > Date.now()
+      );
+      if (next) {
+        notifyIncomingOnce({
+          requestId: next.requestId,
+          fromId: next.fromId,
+          fromName: next.fromName,
+          variant: next.variant,
+          expiresAtMs: next.expiresAtMs,
+        });
+      } else {
+        setIncomingChallenge((prev) => (prev?.requestId ? null : prev));
+      }
+    });
+
+    const expiryInterval = window.setInterval(() => {
+      const current = incomingChallengeRef.current;
+      if (current && current.expiresAtMs && current.expiresAtMs <= Date.now()) {
+        if (current.requestId && options.playerId) {
+          handledReqIdsRef.current.add(current.requestId);
+          void markMatchRequestHandled(options.playerId, current.requestId, 'expired');
+        }
+        setIncomingChallenge(null);
+      }
+    }, 5000);
+
+    return () => {
+      unsub();
+      window.clearInterval(expiryInterval);
+    };
+  }, [options.isOnline, options.playerId, notifyIncomingOnce]);
+
+  // WebSocket live transport
   useEffect(() => {
     if (!options.isOnline || !options.playerId) {
       setWsStatus('offline');
@@ -113,28 +183,54 @@ export function useOnlineMultiplayer(options: {
           }
           case 'invite:sent': {
             setError(null);
+            const targetId = String(msg.targetId || '');
+            const requestId = typeof msg.requestId === 'string' ? msg.requestId : '';
+            const variant: RuleVariant = msg.variant === 'bolt' ? 'bolt' : 'classic';
+            if (requestId && targetId) {
+              outgoingReqRef.current = {requestId, targetId};
+              void createMatchRequestDoc({
+                requestId,
+                fromId: playerIdRef.current,
+                fromName: playerNameRef.current,
+                toId: targetId,
+                variant,
+              });
+            }
             setOutgoingInvite({
-              targetId: String(msg.targetId || ''),
+              targetId,
               targetName: String(msg.targetName || 'Player'),
             });
             break;
           }
           case 'invite:incoming': {
             setError(null);
-            setIncomingChallenge({
+            notifyIncomingOnce({
+              requestId: typeof msg.requestId === 'string' ? msg.requestId : undefined,
               fromId: String(msg.fromId || ''),
               fromName: String(msg.fromName || 'Player'),
               variant: msg.variant === 'bolt' ? 'bolt' : 'classic',
+              expiresAtMs:
+                typeof msg.expiresAtMs === 'number' ? msg.expiresAtMs : Date.now() + 120_000,
             });
             break;
           }
           case 'invite:cancelled': {
+            const cancelledId = typeof msg.requestId === 'string' ? msg.requestId : '';
+            if (cancelledId) handledReqIdsRef.current.add(cancelledId);
             setIncomingChallenge((prev) =>
               prev && prev.fromId === String(msg.fromId || '') ? null : prev
             );
             break;
           }
           case 'invite:declined': {
+            if (outgoingReqRef.current) {
+              void markMatchRequestHandled(
+                outgoingReqRef.current.targetId,
+                outgoingReqRef.current.requestId,
+                'declined'
+              );
+              outgoingReqRef.current = null;
+            }
             setOutgoingInvite(null);
             setError(`${String(msg.byName || 'Player')} (${String(msg.byId || '')}) declined the invite.`);
             break;
@@ -142,6 +238,12 @@ export function useOnlineMultiplayer(options: {
           case 'match:state': {
             const nextRoom = msg.room as OnlineRoomSnapshot;
             setError(null);
+            outgoingReqRef.current = null;
+            const currentIn = incomingChallengeRef.current;
+            if (currentIn?.requestId && playerIdRef.current) {
+              handledReqIdsRef.current.add(currentIn.requestId);
+              void markMatchRequestHandled(playerIdRef.current, currentIn.requestId, 'accepted');
+            }
             setOutgoingInvite(null);
             setIncomingChallenge(null);
             setRoom(nextRoom);
@@ -155,6 +257,14 @@ export function useOnlineMultiplayer(options: {
             break;
           }
           case 'error': {
+            if (outgoingReqRef.current) {
+              void markMatchRequestHandled(
+                outgoingReqRef.current.targetId,
+                outgoingReqRef.current.requestId,
+                'cancelled'
+              );
+              outgoingReqRef.current = null;
+            }
             setOutgoingInvite(null);
             setError(String(msg.message || 'Connection error.'));
             break;
@@ -182,13 +292,18 @@ export function useOnlineMultiplayer(options: {
 
     return () => {
       disposed = true;
+      if (outgoingReqRef.current) {
+        const pending = outgoingReqRef.current;
+        outgoingReqRef.current = null;
+        void markMatchRequestHandled(pending.targetId, pending.requestId, 'cancelled');
+      }
       if (reconnectTimerRef.current !== null) {
         window.clearTimeout(reconnectTimerRef.current);
       }
       wsRef.current?.close();
       wsRef.current = null;
     };
-  }, [options.isOnline, options.playerId]);
+  }, [options.isOnline, options.playerId, notifyIncomingOnce]);
 
   const sendInvite = useCallback(
     (rawTargetId: string, variant: RuleVariant) => {
@@ -198,7 +313,8 @@ export function useOnlineMultiplayer(options: {
         return false;
       }
       setError(null);
-      const sent = sendPayload({type: 'invite:send', targetId, variant});
+      const requestId = `req_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      const sent = sendPayload({type: 'invite:send', targetId, variant, requestId});
       if (!sent) {
         setError('Still connecting to match server. Try again in a moment.');
       }
@@ -209,13 +325,34 @@ export function useOnlineMultiplayer(options: {
 
   const cancelInvite = useCallback(() => {
     setOutgoingInvite(null);
+    if (outgoingReqRef.current) {
+      const pending = outgoingReqRef.current;
+      outgoingReqRef.current = null;
+      void markMatchRequestHandled(pending.targetId, pending.requestId, 'cancelled');
+    }
     sendPayload({type: 'invite:cancel'});
   }, [sendPayload]);
 
   const respondToChallenge = useCallback(
     (fromId: string, accept: boolean) => {
+      const current = incomingChallengeRef.current;
+      if (current?.requestId && playerIdRef.current) {
+        handledReqIdsRef.current.add(current.requestId);
+        void markMatchRequestHandled(
+          playerIdRef.current,
+          current.requestId,
+          accept ? 'accepted' : 'declined'
+        );
+      }
+      handledReqIdsRef.current.add(`${fromId}:${current?.variant || 'classic'}`);
       setIncomingChallenge(null);
-      sendPayload({type: 'invite:respond', fromId, accept});
+      sendPayload({
+        type: 'invite:respond',
+        fromId,
+        accept,
+        requestId: current?.requestId,
+        variant: current?.variant || 'classic',
+      });
     },
     [sendPayload]
   );

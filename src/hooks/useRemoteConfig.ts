@@ -1,12 +1,16 @@
 import {useCallback, useEffect, useState} from 'react';
 import type {RemoteGameConfig} from '../types/game';
 import {
+  clearUpdateAnnouncementInFirestore,
   fetchRemoteConfigOnce,
   loadCachedRemoteConfig,
   publishDefaultConfigToFirestore,
+  publishUpdateAnnouncementToFirestore,
+  saveApkUrlToFirestore,
   saveCachedRemoteConfig,
   subscribeToRemoteConfig,
 } from '../utils/remoteConfig';
+import {APP_VERSION} from '../utils/version';
 
 const DISMISSED_ANNOUNCEMENTS_KEY = 'gridlock_xo_dismissed_announcements_v1';
 
@@ -73,9 +77,16 @@ export function useRemoteConfig(isOnline: boolean) {
 
   const announcement = config.announcements;
   const announcementSignature = `${announcement.id}:${announcement.versionNotice}:${announcement.message}`;
+  const cleanNoticeVersion = announcement.versionNotice.replace(/^v/i, '').trim();
+  const alreadyOnTargetUpdate =
+    announcement.tone === 'update' &&
+    Boolean(cleanNoticeVersion) &&
+    cleanNoticeVersion === APP_VERSION;
+
   const isAnnouncementVisible =
     announcement.active &&
     Boolean(announcement.message || announcement.title) &&
+    !alreadyOnTargetUpdate &&
     !snoozedAnnouncementOpen &&
     (announcement.remindOnReopen || !dismissedIds.includes(announcementSignature));
 
@@ -98,6 +109,24 @@ export function useRemoteConfig(isOnline: boolean) {
     await refreshConfig();
   }, [refreshConfig]);
 
+  const broadcastUpdateNotice = useCallback(async () => {
+    await publishUpdateAnnouncementToFirestore();
+    await refreshConfig();
+  }, [refreshConfig]);
+
+  const clearUpdateNotice = useCallback(async () => {
+    await clearUpdateAnnouncementInFirestore();
+    await refreshConfig();
+  }, [refreshConfig]);
+
+  const saveAdminApkUrl = useCallback(
+    async (apkUrl: string) => {
+      await saveApkUrlToFirestore(apkUrl);
+      await refreshConfig();
+    },
+    [refreshConfig]
+  );
+
   return {
     config,
     isAnnouncementVisible,
@@ -105,5 +134,8 @@ export function useRemoteConfig(isOnline: boolean) {
     triggerAnnouncementReopen,
     refreshConfig,
     publishDefaultsAsAdmin,
+    broadcastUpdateNotice,
+    clearUpdateNotice,
+    saveAdminApkUrl,
   };
 }

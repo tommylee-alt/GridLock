@@ -97,8 +97,8 @@ export const GameBoard: React.FC<GameBoardProps> = ({
     >
       <div
         className="grid grid-cols-3 grid-rows-3 gap-2.5 sm:gap-3 w-full h-full"
-        role="grid"
-        aria-label="Tic-Tac-Toe Board"
+        role="group"
+        aria-label="Tic-Tac-Toe 3 by 3 board"
       >
         {board.map((cell, index) => {
           const isWinningCell = winSet.has(index);
@@ -119,6 +119,7 @@ export const GameBoard: React.FC<GameBoardProps> = ({
                 cellRefs.current[index] = el;
               }}
               type="button"
+              aria-pressed={cell !== null}
               aria-disabled={!isClickable}
               onClick={() => {
                 if (isClickable) {
@@ -127,7 +128,7 @@ export const GameBoard: React.FC<GameBoardProps> = ({
               }}
               onKeyDown={(e) => handleCellKeyDown(index, e)}
               aria-label={ariaLabel}
-              className={`group relative flex items-center justify-center rounded-2xl border transition duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 ${
+              className={`group relative flex items-center justify-center rounded-2xl border transition duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 focus-visible:ring-offset-1 dark:focus-visible:ring-offset-slate-900 ${
                 isWinningCell
                   ? winInfo?.winner === 'X'
                     ? theme.xWinCellClass

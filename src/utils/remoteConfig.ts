@@ -7,6 +7,7 @@ import type {
   RemoteThemeEntry,
   RemoteThemesConfig,
 } from '../types/game';
+import {APP_VERSION} from './version';
 
 export const REMOTE_CONFIG_CACHE_KEY = 'gridlock_xo_remote_config_v1';
 export const ADMIN_EMAIL = 'bruce2005510@gmail.com';
@@ -46,6 +47,7 @@ export const DEFAULT_ANNOUNCEMENT_CONFIG: RemoteAnnouncementConfig = {
   tone: 'info',
   ctaLabel: '',
   ctaUrl: '',
+  apkUrl: '',
   dismissible: true,
   remindOnReopen: false,
   featureFlags: {
@@ -219,6 +221,7 @@ export function normalizeRemoteAnnouncement(raw: unknown): RemoteAnnouncementCon
     tone,
     ctaLabel: safeStr(data.ctaLabel, 40),
     ctaUrl: safeStr(data.ctaUrl, 256),
+    apkUrl: safeStr(data.apkUrl, 512),
     dismissible: typeof data.dismissible === 'boolean' ? data.dismissible : true,
     remindOnReopen: typeof data.remindOnReopen === 'boolean' ? data.remindOnReopen : false,
     featureFlags: {
@@ -414,4 +417,59 @@ export async function publishDefaultConfigToFirestore(): Promise<void> {
       {merge: true}
     ),
   ]);
+}
+
+export async function publishUpdateAnnouncementToFirestore(): Promise<void> {
+  if (!isVerifiedAdminUser()) {
+    throw new Error('Sign in with the verified admin Google account to notify users.');
+  }
+
+  await setDoc(
+    doc(db, 'config', 'announcements'),
+    {
+      active: true,
+      id: `app-update-${APP_VERSION}`,
+      title: 'New Gridlock XO Update Ready',
+      message: 'Live themes, customizable AI, and latest fixes are available now.',
+      versionNotice: `v${APP_VERSION}`,
+      tone: 'update',
+      ctaLabel: 'Update Now',
+      ctaUrl: 'update',
+      dismissible: true,
+      remindOnReopen: true,
+      featureFlags: DEFAULT_ANNOUNCEMENT_CONFIG.featureFlags,
+      updatedAt: serverTimestamp(),
+    },
+    {merge: true}
+  );
+}
+
+export async function clearUpdateAnnouncementInFirestore(): Promise<void> {
+  if (!isVerifiedAdminUser()) {
+    throw new Error('Sign in with the verified admin Google account to clear notices.');
+  }
+
+  await setDoc(
+    doc(db, 'config', 'announcements'),
+    {
+      active: false,
+      updatedAt: serverTimestamp(),
+    },
+    {merge: true}
+  );
+}
+
+export async function saveApkUrlToFirestore(apkUrl: string): Promise<void> {
+  if (!isVerifiedAdminUser()) {
+    throw new Error('Sign in with the verified admin Google account to publish an APK link.');
+  }
+
+  await setDoc(
+    doc(db, 'config', 'announcements'),
+    {
+      apkUrl: apkUrl.trim().slice(0, 512),
+      updatedAt: serverTimestamp(),
+    },
+    {merge: true}
+  );
 }

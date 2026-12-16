@@ -99,3 +99,27 @@ export function playDrawSound(enabled: boolean) {
     osc.stop(start + 0.2);
   });
 }
+
+export function playInviteSound(enabled: boolean) {
+  if (!enabled) return;
+  const ctx = getAudioContext();
+  if (!ctx) return;
+
+  const now = ctx.currentTime;
+  [783.99, 987.77].forEach((freq, idx) => {
+    const start = now + idx * 0.11;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(freq, start);
+
+    gain.gain.setValueAtTime(0.001, start);
+    gain.gain.linearRampToValueAtTime(0.11, start + 0.015);
+    gain.gain.exponentialRampToValueAtTime(0.001, start + 0.2);
+
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(start);
+    osc.stop(start + 0.22);
+  });
+}
