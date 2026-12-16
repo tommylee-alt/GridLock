@@ -1,0 +1,292 @@
+{
+  "entities": {
+    "PlayerProfile": {
+      "title": "PlayerProfile",
+      "description": "Public player profile, unique XO-XXXX ID, live ranking score, and match streaks.",
+      "type": "object",
+      "properties": {
+        "playerId": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^XO-[A-Z0-9]{4}$",
+          "description": "Unique Player ID assigned on first install"
+        },
+        "username": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 16,
+          "description": "Player chosen display username"
+        },
+        "usernameSlug": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 20,
+          "pattern": "^[a-z0-9_\\-]+$",
+          "description": "Normalized lowercase unique handle slug"
+        },
+        "wins": {
+          "type": "integer",
+          "description": "Total ranked wins"
+        },
+        "losses": {
+          "type": "integer",
+          "description": "Total ranked losses"
+        },
+        "draws": {
+          "type": "integer",
+          "description": "Total ranked draws"
+        },
+        "matchesPlayed": {
+          "type": "integer",
+          "description": "Total ranked matches completed"
+        },
+        "currentStreak": {
+          "type": "integer",
+          "description": "Current consecutive win streak"
+        },
+        "bestStreak": {
+          "type": "integer",
+          "description": "All-time best win streak"
+        },
+        "rankScore": {
+          "type": "integer",
+          "description": "Dynamic skill rating starting at 1000"
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Optional Firebase Auth UID if user links Google account"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when profile was registered"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest rank or profile update"
+        }
+      },
+      "required": [
+        "playerId",
+        "username",
+        "usernameSlug",
+        "wins",
+        "losses",
+        "draws",
+        "matchesPlayed",
+        "currentStreak",
+        "bestStreak",
+        "rankScore",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UsernameClaim": {
+      "title": "UsernameClaim",
+      "description": "Atomic uniqueness lock mapping a normalized usernameSlug to a single playerId.",
+      "type": "object",
+      "properties": {
+        "usernameSlug": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 20,
+          "pattern": "^[a-z0-9_\\-]+$"
+        },
+        "playerId": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^XO-[A-Z0-9]{4}$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["usernameSlug", "playerId", "createdAt"]
+    },
+    "FeedbackSubmission": {
+      "title": "FeedbackSubmission",
+      "description": "User feedback submitted from the online launch site or inside the app, linked to Player ID.",
+      "type": "object",
+      "properties": {
+        "playerId": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^XO-[A-Z0-9]{4}$"
+        },
+        "username": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16
+        },
+        "category": {
+          "type": "string",
+          "enum": ["gameplay", "bug", "feature", "theme", "bluetooth", "general"],
+          "maxLength": 24
+        },
+        "rating": {
+          "type": "integer"
+        },
+        "message": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 1000
+        },
+        "source": {
+          "type": "string",
+          "enum": ["site", "app"],
+          "maxLength": 12
+        },
+        "platform": {
+          "type": "string",
+          "enum": ["desktop", "mobile", "android-apk"],
+          "maxLength": 20
+        },
+        "appVersion": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "playerId",
+        "username",
+        "category",
+        "rating",
+        "message",
+        "source",
+        "platform",
+        "createdAt"
+      ]
+    },
+    "ConfigAiSettings": {
+      "title": "ConfigAiSettings",
+      "description": "Live AI difficulty weights, reaction delays, and preset names.",
+      "type": "object",
+      "properties": {
+        "casualWinChance": { "type": "number" },
+        "cleverHeuristicChance": { "type": "number" },
+        "boltDepthClever": { "type": "integer" },
+        "boltDepthTactician": { "type": "integer" },
+        "boltDepthGrandmaster": { "type": "integer" },
+        "offenseWeight": { "type": "number" },
+        "defenseWeight": { "type": "number" },
+        "reactionDelays": {
+          "type": "object",
+          "properties": {
+            "instantMs": { "type": "integer" },
+            "naturalMs": { "type": "integer" },
+            "deliberateMs": { "type": "integer" }
+          }
+        },
+        "presetNames": {
+          "type": "object",
+          "properties": {
+            "casual": { "type": "string", "maxLength": 24 },
+            "clever": { "type": "string", "maxLength": 24 },
+            "tactician": { "type": "string", "maxLength": 24 },
+            "grandmaster": { "type": "string", "maxLength": 24 }
+          }
+        },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      }
+    },
+    "ConfigThemes": {
+      "title": "ConfigThemes",
+      "description": "Live theme definitions, colors, gradients, labels, and active/featured flags.",
+      "type": "object",
+      "properties": {
+        "defaultThemeId": { "type": "string", "maxLength": 40 },
+        "themes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": { "type": "string", "maxLength": 40 },
+              "label": { "type": "string", "maxLength": 48 },
+              "description": { "type": "string", "maxLength": 140 },
+              "active": { "type": "boolean" },
+              "featured": { "type": "boolean" },
+              "badge": { "type": "string", "maxLength": 24 },
+              "baseThemeId": { "type": "string", "maxLength": 40 },
+              "gradient": { "type": "string", "maxLength": 240 },
+              "colors": {
+                "type": "object",
+                "properties": {
+                  "pageBg": { "type": "string", "maxLength": 32 },
+                  "surfaceBg": { "type": "string", "maxLength": 32 },
+                  "boardBg": { "type": "string", "maxLength": 32 },
+                  "cellBg": { "type": "string", "maxLength": 32 },
+                  "xColor": { "type": "string", "maxLength": 32 },
+                  "oColor": { "type": "string", "maxLength": 32 },
+                  "accentBg": { "type": "string", "maxLength": 32 },
+                  "accentText": { "type": "string", "maxLength": 32 }
+                }
+              }
+            },
+            "required": ["id"]
+          }
+        },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      }
+    },
+    "ConfigAnnouncements": {
+      "title": "ConfigAnnouncements",
+      "description": "Live remote banner message, version notice, and feature flags shown on launch.",
+      "type": "object",
+      "properties": {
+        "active": { "type": "boolean" },
+        "id": { "type": "string", "maxLength": 64 },
+        "title": { "type": "string", "maxLength": 100 },
+        "message": { "type": "string", "maxLength": 500 },
+        "versionNotice": { "type": "string", "maxLength": 40 },
+        "tone": { "type": "string", "enum": ["info", "warning", "update"] },
+        "ctaLabel": { "type": "string", "maxLength": 40 },
+        "ctaUrl": { "type": "string", "maxLength": 256 },
+        "dismissible": { "type": "boolean" },
+        "remindOnReopen": { "type": "boolean" },
+        "featureFlags": {
+          "type": "object",
+          "properties": {
+            "leaderboard": { "type": "boolean" },
+            "feedback": { "type": "boolean" },
+            "online": { "type": "boolean" },
+            "bluetooth": { "type": "boolean" },
+            "p2p": { "type": "boolean" }
+          }
+        },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      }
+    }
+  },
+  "firestore": {
+    "/players/{playerId}": {
+      "schema": { "$ref": "#/entities/PlayerProfile" },
+      "description": "Public leaderboard profiles, unique Player IDs, rankings, and streaks."
+    },
+    "/usernames/{usernameSlug}": {
+      "schema": { "$ref": "#/entities/UsernameClaim" },
+      "description": "Unique username reservation index enforcing one owner per username."
+    },
+    "/feedback/{feedbackId}": {
+      "schema": { "$ref": "#/entities/FeedbackSubmission" },
+      "description": "User feedback entries submitted from the online site or installed app."
+    },
+    "/config/{docId}": {
+      "schema": { "$ref": "#/entities/ConfigAiSettings" },
+      "description": "Public live remote config documents: aiSettings, themes, and announcements."
+    }
+  }
+}

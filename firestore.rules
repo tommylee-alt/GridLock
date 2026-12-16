@@ -1,0 +1,333 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Default-Deny Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        (request.auth.token.email_verified == true && request.auth.token.email == 'bruce2005510@gmail.com')
+      );
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidPlayerId(id) {
+      return id is string && id.size() == 7 && id.matches('^XO-[A-Z0-9]{4}$');
+    }
+
+    function isValidUsernameSlug(slug) {
+      return slug is string && slug.size() >= 2 && slug.size() <= 20 && slug.matches('^[a-z0-9_\\-]+$');
+    }
+
+    function isValidOwnerField(data) {
+      return !data.keys().hasAny(['ownerUid']) || (
+        isSignedIn() &&
+        data.ownerUid is string &&
+        data.ownerUid.size() >= 1 &&
+        data.ownerUid.size() <= 128 &&
+        data.ownerUid == request.auth.uid
+      );
+    }
+
+    function isValidPlayerProfile(data, pathPlayerId) {
+      return data.keys().hasAll([
+        'playerId',
+        'username',
+        'usernameSlug',
+        'wins',
+        'losses',
+        'draws',
+        'matchesPlayed',
+        'currentStreak',
+        'bestStreak',
+        'rankScore',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'playerId',
+        'username',
+        'usernameSlug',
+        'wins',
+        'losses',
+        'draws',
+        'matchesPlayed',
+        'currentStreak',
+        'bestStreak',
+        'rankScore',
+        'ownerUid',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      isValidPlayerId(data.playerId) &&
+      data.playerId == pathPlayerId &&
+      data.username is string &&
+      data.username.size() >= 2 &&
+      data.username.size() <= 16 &&
+      isValidUsernameSlug(data.usernameSlug) &&
+      data.wins is int && data.wins >= 0 && data.wins <= 100000 &&
+      data.losses is int && data.losses >= 0 && data.losses <= 100000 &&
+      data.draws is int && data.draws >= 0 && data.draws <= 100000 &&
+      data.matchesPlayed is int && data.matchesPlayed >= 0 && data.matchesPlayed <= 300000 &&
+      data.wins + data.losses + data.draws == data.matchesPlayed &&
+      data.currentStreak is int && data.currentStreak >= 0 && data.currentStreak <= 10000 &&
+      data.bestStreak is int && data.bestStreak >= data.currentStreak && data.bestStreak <= 10000 &&
+      data.rankScore is int && data.rankScore >= 100 && data.rankScore <= 10000 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp &&
+      isValidOwnerField(data);
+    }
+
+    function isValidInitialPlayerProfile(data) {
+      return data.wins == 0 &&
+        data.losses == 0 &&
+        data.draws == 0 &&
+        data.matchesPlayed == 0 &&
+        data.currentStreak == 0 &&
+        data.bestStreak == 0 &&
+        data.rankScore == 1000;
+    }
+
+    function isOwnerOrUnclaimed() {
+      return !existing().keys().hasAny(['ownerUid']) ||
+        (isSignedIn() && request.auth.uid == existing().ownerUid);
+    }
+
+    function isValidStatProgression() {
+      return incoming().diff(existing()).affectedKeys().hasOnly([
+        'wins',
+        'losses',
+        'draws',
+        'matchesPlayed',
+        'currentStreak',
+        'bestStreak',
+        'rankScore',
+        'updatedAt'
+      ]) &&
+      incoming().matchesPlayed == existing().matchesPlayed + 1 &&
+      incoming().wins >= existing().wins && incoming().wins <= existing().wins + 1 &&
+      incoming().losses >= existing().losses && incoming().losses <= existing().losses + 1 &&
+      incoming().draws >= existing().draws && incoming().draws <= existing().draws + 1 &&
+      (
+        (incoming().wins == existing().wins + 1 && incoming().currentStreak == existing().currentStreak + 1) ||
+        (incoming().wins == existing().wins && incoming().currentStreak == 0)
+      ) &&
+      (
+        (incoming().currentStreak > existing().bestStreak && incoming().bestStreak == incoming().currentStreak) ||
+        (incoming().currentStreak <= existing().bestStreak && incoming().bestStreak == existing().bestStreak)
+      ) &&
+      incoming().rankScore >= existing().rankScore - 40 &&
+      incoming().rankScore <= existing().rankScore + 50;
+    }
+
+    function isValidRenameAction() {
+      return incoming().diff(existing()).affectedKeys().hasOnly([
+        'username',
+        'usernameSlug',
+        'updatedAt'
+      ]) &&
+      existsAfter(/databases/$(database)/documents/usernames/$(incoming().usernameSlug)) &&
+      getAfter(/databases/$(database)/documents/usernames/$(incoming().usernameSlug)).data.playerId == existing().playerId;
+    }
+
+    function isValidLinkOwnerAction() {
+      return isSignedIn() &&
+        !existing().keys().hasAny(['ownerUid']) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['ownerUid', 'updatedAt']) &&
+        incoming().ownerUid == request.auth.uid;
+    }
+
+    function isValidUsernameClaim(data, pathSlug) {
+      return data.keys().hasAll(['usernameSlug', 'playerId', 'createdAt']) &&
+        data.keys().hasOnly(['usernameSlug', 'playerId', 'createdAt']) &&
+        isValidUsernameSlug(data.usernameSlug) &&
+        data.usernameSlug == pathSlug &&
+        isValidPlayerId(data.playerId) &&
+        data.createdAt == request.time;
+    }
+
+    function isValidFeedback(data) {
+      return data.keys().hasAll([
+        'playerId',
+        'username',
+        'category',
+        'rating',
+        'message',
+        'source',
+        'platform',
+        'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'playerId',
+        'username',
+        'category',
+        'rating',
+        'message',
+        'source',
+        'platform',
+        'appVersion',
+        'ownerUid',
+        'createdAt'
+      ]) &&
+      isValidPlayerId(data.playerId) &&
+      data.username is string && data.username.size() >= 1 && data.username.size() <= 16 &&
+      data.category in ['gameplay', 'bug', 'feature', 'theme', 'bluetooth', 'general'] &&
+      data.rating is int && data.rating >= 1 && data.rating <= 5 &&
+      data.message is string && data.message.size() >= 3 && data.message.size() <= 1000 &&
+      data.source in ['site', 'app'] &&
+      data.platform in ['desktop', 'mobile', 'android-apk'] &&
+      (!data.keys().hasAny(['appVersion']) || (data.appVersion is string && data.appVersion.size() >= 1 && data.appVersion.size() <= 32)) &&
+      data.createdAt == request.time &&
+      isValidOwnerField(data);
+    }
+
+    // Public Leaderboard & Player Profiles (zero PII)
+    match /players/{playerId} {
+      allow get: if isValidPlayerId(playerId);
+      allow list: if request.query.limit != null && request.query.limit <= 50;
+      allow create: if isValidPlayerId(playerId) &&
+        isValidPlayerProfile(incoming(), playerId) &&
+        isValidInitialPlayerProfile(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        existsAfter(/databases/$(database)/documents/usernames/$(incoming().usernameSlug)) &&
+        getAfter(/databases/$(database)/documents/usernames/$(incoming().usernameSlug)).data.playerId == playerId;
+      allow update: if isValidPlayerId(playerId) &&
+        isValidPlayerProfile(incoming(), playerId) &&
+        incoming().playerId == existing().playerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        isOwnerOrUnclaimed() && (
+          isAdmin() ||
+          isValidStatProgression() ||
+          isValidRenameAction() ||
+          isValidLinkOwnerAction()
+        );
+      allow delete: if isAdmin();
+    }
+
+    // Atomic Username Uniqueness Registry
+    match /usernames/{usernameSlug} {
+      allow get: if isValidUsernameSlug(usernameSlug);
+      allow list: if false;
+      allow create: if isValidUsernameSlug(usernameSlug) &&
+        isValidUsernameClaim(incoming(), usernameSlug) &&
+        existsAfter(/databases/$(database)/documents/players/$(incoming().playerId)) &&
+        getAfter(/databases/$(database)/documents/players/$(incoming().playerId)).data.usernameSlug == usernameSlug;
+      allow update: if false;
+      allow delete: if isAdmin();
+    }
+
+    // User Feedback Collection (tied to in-app Player ID)
+    match /feedback/{feedbackId} {
+      allow get: if isValidId(feedbackId) && (
+        isAdmin() ||
+        (isSignedIn() && existing().keys().hasAny(['ownerUid']) && existing().ownerUid == request.auth.uid)
+      );
+      allow list: if request.query.limit != null && request.query.limit <= 50 && (
+        isAdmin() ||
+        (isSignedIn() && existing().keys().hasAny(['ownerUid']) && existing().ownerUid == request.auth.uid)
+      );
+      allow create: if isValidId(feedbackId) && isValidFeedback(incoming());
+      allow update: if false;
+      allow delete: if isAdmin();
+    }
+
+    function isValidConfigAiSettings(data) {
+      return data.keys().hasOnly([
+        'casualWinChance',
+        'cleverHeuristicChance',
+        'boltDepthClever',
+        'boltDepthTactician',
+        'boltDepthGrandmaster',
+        'offenseWeight',
+        'defenseWeight',
+        'reactionDelays',
+        'presetNames',
+        'updatedAt'
+      ]) &&
+      (!data.keys().hasAny(['casualWinChance']) || (data.casualWinChance is number && data.casualWinChance >= 0 && data.casualWinChance <= 1)) &&
+      (!data.keys().hasAny(['cleverHeuristicChance']) || (data.cleverHeuristicChance is number && data.cleverHeuristicChance >= 0 && data.cleverHeuristicChance <= 1)) &&
+      (!data.keys().hasAny(['boltDepthClever']) || (data.boltDepthClever is int && data.boltDepthClever >= 1 && data.boltDepthClever <= 9)) &&
+      (!data.keys().hasAny(['boltDepthTactician']) || (data.boltDepthTactician is int && data.boltDepthTactician >= 1 && data.boltDepthTactician <= 9)) &&
+      (!data.keys().hasAny(['boltDepthGrandmaster']) || (data.boltDepthGrandmaster is int && data.boltDepthGrandmaster >= 1 && data.boltDepthGrandmaster <= 9)) &&
+      (!data.keys().hasAny(['offenseWeight']) || (data.offenseWeight is number && data.offenseWeight >= 0.2 && data.offenseWeight <= 3.0)) &&
+      (!data.keys().hasAny(['defenseWeight']) || (data.defenseWeight is number && data.defenseWeight >= 0.2 && data.defenseWeight <= 3.0)) &&
+      (!data.keys().hasAny(['reactionDelays']) || data.reactionDelays is map) &&
+      (!data.keys().hasAny(['presetNames']) || data.presetNames is map);
+    }
+
+    function isValidConfigThemes(data) {
+      return data.keys().hasOnly(['defaultThemeId', 'themes', 'updatedAt']) &&
+        (!data.keys().hasAny(['defaultThemeId']) || (data.defaultThemeId is string && data.defaultThemeId.size() >= 1 && data.defaultThemeId.size() <= 40)) &&
+        (!data.keys().hasAny(['themes']) || (data.themes is list && data.themes.size() <= 24));
+    }
+
+    function isValidConfigAnnouncements(data) {
+      return data.keys().hasOnly([
+        'active',
+        'id',
+        'title',
+        'message',
+        'versionNotice',
+        'tone',
+        'ctaLabel',
+        'ctaUrl',
+        'dismissible',
+        'remindOnReopen',
+        'featureFlags',
+        'updatedAt'
+      ]) &&
+      (!data.keys().hasAny(['active']) || data.active is bool) &&
+      (!data.keys().hasAny(['id']) || (data.id is string && data.id.size() <= 64)) &&
+      (!data.keys().hasAny(['title']) || (data.title is string && data.title.size() <= 100)) &&
+      (!data.keys().hasAny(['message']) || (data.message is string && data.message.size() <= 500)) &&
+      (!data.keys().hasAny(['versionNotice']) || (data.versionNotice is string && data.versionNotice.size() <= 40)) &&
+      (!data.keys().hasAny(['tone']) || data.tone in ['info', 'warning', 'update']) &&
+      (!data.keys().hasAny(['ctaLabel']) || (data.ctaLabel is string && data.ctaLabel.size() <= 40)) &&
+      (!data.keys().hasAny(['ctaUrl']) || (data.ctaUrl is string && data.ctaUrl.size() <= 256)) &&
+      (!data.keys().hasAny(['dismissible']) || data.dismissible is bool) &&
+      (!data.keys().hasAny(['remindOnReopen']) || data.remindOnReopen is bool) &&
+      (!data.keys().hasAny(['featureFlags']) || data.featureFlags is map);
+    }
+
+    function isValidConfigDoc(docId, data) {
+      return (docId == 'aiSettings' && isValidConfigAiSettings(data)) ||
+        (docId == 'themes' && isValidConfigThemes(data)) ||
+        (docId == 'announcements' && isValidConfigAnnouncements(data));
+    }
+
+    // Live Remote Config (public single-doc get only; admin-only writes)
+    match /config/{docId} {
+      allow get: if docId in ['aiSettings', 'themes', 'announcements'];
+      allow list: if false;
+      allow create, update: if isAdmin() && isValidConfigDoc(docId, incoming());
+      allow delete: if isAdmin();
+    }
+
+    // Startup connection check document
+    match /test/{docId} {
+      allow get: if docId == 'connection';
+      allow list, write: if false;
+    }
+  }
+}

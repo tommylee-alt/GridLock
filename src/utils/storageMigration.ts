@@ -3,7 +3,7 @@ import type {MatchPreferences, ModeStats, StatsByMode} from '../types/game';
 export const PREFS_KEY = 'gridlock_xo_prefs_v1';
 export const STATS_KEY = 'gridlock_xo_stats_v1';
 const SCHEMA_KEY = 'gridlock_xo_schema_version';
-const CURRENT_SCHEMA_VERSION = 3;
+const CURRENT_SCHEMA_VERSION = 4;
 
 const ID_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
@@ -31,6 +31,9 @@ export const DEFAULT_PREFS: MatchPreferences = {
   mode: 'ai',
   variant: 'classic',
   aiDifficulty: 'clever',
+  aiStyle: 'balanced',
+  aiPace: 'natural',
+  aiOpeningVariety: 'varied',
   humanSymbol: 'X',
   soundEnabled: true,
   hapticsEnabled: true,
@@ -45,26 +48,34 @@ export const DEFAULT_PREFS: MatchPreferences = {
   playerOName: 'Player O',
   playerId: '',
   onlineName: 'Player',
+  profileCompleted: false,
+  profileSynced: false,
 };
 
 export const DEFAULT_STATS: StatsByMode = {
-  ai: {xWins: 0, oWins: 0, draws: 0, streak: 0},
-  local: {xWins: 0, oWins: 0, draws: 0, streak: 0},
-  online: {xWins: 0, oWins: 0, draws: 0, streak: 0},
-  bluetooth: {xWins: 0, oWins: 0, draws: 0, streak: 0},
-  p2p: {xWins: 0, oWins: 0, draws: 0, streak: 0},
+  ai: {xWins: 0, oWins: 0, draws: 0, streak: 0, bestStreak: 0},
+  local: {xWins: 0, oWins: 0, draws: 0, streak: 0, bestStreak: 0},
+  online: {xWins: 0, oWins: 0, draws: 0, streak: 0, bestStreak: 0},
+  bluetooth: {xWins: 0, oWins: 0, draws: 0, streak: 0, bestStreak: 0},
+  p2p: {xWins: 0, oWins: 0, draws: 0, streak: 0, bestStreak: 0},
 };
 
 function safeModeStats(raw: unknown): ModeStats {
   if (!raw || typeof raw !== 'object') {
-    return {xWins: 0, oWins: 0, draws: 0, streak: 0};
+    return {xWins: 0, oWins: 0, draws: 0, streak: 0, bestStreak: 0};
   }
   const obj = raw as Record<string, unknown>;
+  const streak = typeof obj.streak === 'number' && Number.isFinite(obj.streak) ? obj.streak : 0;
+  const bestStreak =
+    typeof obj.bestStreak === 'number' && Number.isFinite(obj.bestStreak)
+      ? Math.max(streak, obj.bestStreak)
+      : streak;
   return {
     xWins: typeof obj.xWins === 'number' && Number.isFinite(obj.xWins) ? obj.xWins : 0,
     oWins: typeof obj.oWins === 'number' && Number.isFinite(obj.oWins) ? obj.oWins : 0,
     draws: typeof obj.draws === 'number' && Number.isFinite(obj.draws) ? obj.draws : 0,
-    streak: typeof obj.streak === 'number' && Number.isFinite(obj.streak) ? obj.streak : 0,
+    streak,
+    bestStreak,
   };
 }
 
@@ -92,14 +103,46 @@ export function loadSafePrefs(): MatchPreferences {
         ? parsed.playerId
         : generatePlayerId();
 
+    const rawName =
+      typeof parsed.onlineName === 'string' && parsed.onlineName.trim()
+        ? parsed.onlineName.trim().slice(0, 16)
+        : DEFAULT_PREFS.onlineName;
+
+    const profileCompleted =
+      typeof parsed.profileCompleted === 'boolean'
+        ? parsed.profileCompleted
+        : Boolean(raw && rawName !== 'Player' && rawName.length >= 2);
+
     return {
       ...DEFAULT_PREFS,
       ...parsed,
       playerId: validId,
-      onlineName:
-        typeof parsed.onlineName === 'string' && parsed.onlineName.trim()
-          ? parsed.onlineName
-          : DEFAULT_PREFS.onlineName,
+      onlineName: rawName,
+      profileCompleted,
+      profileSynced: Boolean(parsed.profileSynced),
+      aiDifficulty:
+        parsed.aiDifficulty === 'casual' ||
+        parsed.aiDifficulty === 'clever' ||
+        parsed.aiDifficulty === 'tactician' ||
+        parsed.aiDifficulty === 'grandmaster'
+          ? parsed.aiDifficulty
+          : DEFAULT_PREFS.aiDifficulty,
+      aiStyle:
+        parsed.aiStyle === 'balanced' ||
+        parsed.aiStyle === 'aggressive' ||
+        parsed.aiStyle === 'defensive'
+          ? parsed.aiStyle
+          : DEFAULT_PREFS.aiStyle,
+      aiPace:
+        parsed.aiPace === 'instant' ||
+        parsed.aiPace === 'natural' ||
+        parsed.aiPace === 'deliberate'
+          ? parsed.aiPace
+          : DEFAULT_PREFS.aiPace,
+      aiOpeningVariety:
+        parsed.aiOpeningVariety === 'varied' || parsed.aiOpeningVariety === 'strict'
+          ? parsed.aiOpeningVariety
+          : DEFAULT_PREFS.aiOpeningVariety,
       theme:
         parsed.theme === 'system' || parsed.theme === 'light' || parsed.theme === 'dark'
           ? parsed.theme
@@ -108,6 +151,8 @@ export function loadSafePrefs(): MatchPreferences {
         parsed.boardTheme === 'classic' ||
         parsed.boardTheme === 'forest' ||
         parsed.boardTheme === 'sunset' ||
+        parsed.boardTheme === 'ocean' ||
+        parsed.boardTheme === 'midnight' ||
         parsed.boardTheme === 'monochrome'
           ? parsed.boardTheme
           : DEFAULT_PREFS.boardTheme,

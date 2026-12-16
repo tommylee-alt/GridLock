@@ -1,5 +1,18 @@
 import React, {useState} from 'react';
-import {Check, ClipboardPaste, Copy, Globe, LogOut, Send, Share2, UserCheck, WifiOff, X} from 'lucide-react';
+import {
+  Check,
+  ClipboardPaste,
+  Copy,
+  Globe,
+  LogOut,
+  Send,
+  Share2,
+  Trophy,
+  UserCheck,
+  UserPlus,
+  WifiOff,
+  X,
+} from 'lucide-react';
 import type {IncomingOnlineChallenge, OnlineRoomSnapshot, RuleVariant} from '../types/game';
 import type {OnlineSocketStatus} from '../hooks/useOnlineMultiplayer';
 import {normalizePlayerId} from '../utils/storageMigration';
@@ -10,12 +23,14 @@ interface OnlinePanelProps {
   onlineCount: number;
   playerId: string;
   playerName: string;
+  profileCompleted: boolean;
   variant: RuleVariant;
   room: OnlineRoomSnapshot | null;
   incomingChallenge: IncomingOnlineChallenge | null;
   outgoingInvite: {targetId: string; targetName: string} | null;
   error: string | null;
-  onUpdateName: (name: string) => void;
+  onOpenProfileSetup: () => void;
+  onOpenLeaderboard: () => void;
   onSendInvite: (targetId: string, variant: RuleVariant) => void;
   onCancelInvite: () => void;
   onRespondChallenge: (fromId: string, accept: boolean) => void;
@@ -29,12 +44,14 @@ export const OnlinePanel: React.FC<OnlinePanelProps> = ({
   onlineCount,
   playerId,
   playerName,
+  profileCompleted,
   variant,
   room,
   incomingChallenge,
   outgoingInvite,
   error,
-  onUpdateName,
+  onOpenProfileSetup,
+  onOpenLeaderboard,
   onSendInvite,
   onCancelInvite,
   onRespondChallenge,
@@ -89,6 +106,30 @@ export const OnlinePanel: React.FC<OnlinePanelProps> = ({
     }
   };
 
+  if (!profileCompleted) {
+    return (
+      <div className="space-y-4">
+        <div>
+          <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
+            Online by Player ID
+          </h3>
+          <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5 leading-relaxed">
+            A unique username and Player ID are required before joining online matches.
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={onOpenProfileSetup}
+          className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-slate-900 text-white dark:bg-white dark:text-slate-900 text-sm font-semibold flex items-center justify-center gap-2 hover:opacity-90 transition cursor-pointer"
+        >
+          <UserPlus className="w-4 h-4 shrink-0" />
+          <span>Create Username &amp; Unique ID</span>
+        </button>
+      </div>
+    );
+  }
+
   const mySymbol = room ? (room.players.X.id === playerId ? 'X' : 'O') : null;
   const opponent = room && mySymbol ? (mySymbol === 'X' ? room.players.O : room.players.X) : null;
 
@@ -100,7 +141,7 @@ export const OnlinePanel: React.FC<OnlinePanelProps> = ({
             Online by Player ID
           </h3>
           <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5 leading-relaxed">
-            Share your Player ID or enter a friend&apos;s ID to play live from anywhere.
+            Share your unique ID or enter a friend&apos;s ID to play ranked live matches.
           </p>
         </div>
         <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap shrink-0">
@@ -113,11 +154,11 @@ export const OnlinePanel: React.FC<OnlinePanelProps> = ({
       </div>
 
       {/* Your Player ID Card */}
-      <div className="rounded-xl bg-slate-100 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 p-3.5 space-y-3">
+      <div className="rounded-xl bg-slate-100 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 p-3.5 space-y-2.5">
         <div className="flex items-center justify-between gap-2">
-          <div>
-            <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 block">
-              Your Player ID
+          <div className="min-w-0">
+            <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 block truncate">
+              {playerName}
             </span>
             <span className="font-mono-tabular text-lg font-bold tracking-wider text-slate-900 dark:text-white">
               {playerId}
@@ -143,19 +184,19 @@ export const OnlinePanel: React.FC<OnlinePanelProps> = ({
           </div>
         </div>
 
-        <label className="flex items-center justify-between gap-3 pt-2 border-t border-slate-200/80 dark:border-slate-700/80">
-          <span className="text-xs font-medium text-slate-600 dark:text-slate-300 shrink-0">
-            Display Name
+        <div className="flex items-center justify-between pt-2 border-t border-slate-200/80 dark:border-slate-700/80 text-xs">
+          <button
+            type="button"
+            onClick={onOpenLeaderboard}
+            className="font-semibold text-amber-600 dark:text-amber-400 hover:underline flex items-center gap-1.5 cursor-pointer"
+          >
+            <Trophy className="w-3.5 h-3.5" />
+            <span>View Rankings &amp; Streaks</span>
+          </button>
+          <span className="text-[11px] text-slate-500 dark:text-slate-400">
+            Unique ID locked
           </span>
-          <input
-            type="text"
-            maxLength={16}
-            value={playerName}
-            onChange={(e) => onUpdateName(e.target.value)}
-            placeholder="Player"
-            className="w-40 min-h-[34px] px-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-sky-500"
-          />
-        </label>
+        </div>
       </div>
 
       {!isOnline ? (

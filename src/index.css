@@ -84,3 +84,32 @@
     stroke-dashoffset: 0;
   }
 }
+
+/* Optional remote Firestore theme token overrides applied via documentElement CSS vars */
+html[data-gx-page-bg='1'] .gx-theme-page {
+  background-color: var(--gx-page-bg);
+}
+html[data-gx-gradient='1'] .gx-theme-page {
+  background-image: var(--gx-gradient);
+}
+html[data-gx-surface-bg='1'] .gx-theme-surface {
+  background-color: var(--gx-surface-bg);
+}
+html[data-gx-board-bg='1'] .gx-theme-board {
+  background-color: var(--gx-board-bg);
+}
+html[data-gx-cell-bg='1'] .gx-theme-cell {
+  background-color: var(--gx-cell-bg);
+}
+html[data-gx-accent-bg='1'] .gx-theme-accent {
+  background-color: var(--gx-accent-bg);
+}
+html[data-gx-accent-text='1'] .gx-theme-accent {
+  color: var(--gx-accent-text);
+}
+html[data-gx-x-color='1'] .gx-theme-x {
+  color: var(--gx-x-color);
+}
+html[data-gx-o-color='1'] .gx-theme-o {
+  color: var(--gx-o-color);
+}

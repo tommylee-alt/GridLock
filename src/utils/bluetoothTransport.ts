@@ -7,7 +7,11 @@ export const TTT_BLE_CHAR_UUID = 'e5c40002-7b2a-4c3f-9d1a-8f5b2e1c0002';
 export type GamePacket =
   | {type: 'move'; index: number; player: Player}
   | {type: 'reset'; variant: RuleVariant}
-  | {type: 'variant'; variant: RuleVariant};
+  | {type: 'variant'; variant: RuleVariant}
+  | {type: 'hello'; name: string; symbol: Player}
+  | {type: 'symbol'; symbol: Player}
+  | {type: 'ping'; ts: number}
+  | {type: 'pong'; ts: number};
 
 export function encodePacket(packet: GamePacket): string {
   switch (packet.type) {
@@ -17,11 +21,22 @@ export function encodePacket(packet: GamePacket): string {
       return `R:${packet.variant === 'bolt' ? 'B' : 'C'}`;
     case 'variant':
       return `V:${packet.variant === 'bolt' ? 'B' : 'C'}`;
+    case 'hello': {
+      const safeName = packet.name.replace(/[:\r\n]/g, '').trim().slice(0, 16) || 'Peer';
+      return `H:${safeName}:${packet.symbol}`;
+    }
+    case 'symbol':
+      return `S:${packet.symbol}`;
+    case 'ping':
+      return `P:${packet.ts}`;
+    case 'pong':
+      return `Q:${packet.ts}`;
   }
 }
 
 export function decodePacket(raw: string): GamePacket | null {
   const clean = raw.trim();
+  if (!clean) return null;
   const parts = clean.split(':');
   if (parts[0] === 'M' && parts.length >= 3) {
     const index = Number(parts[1]);
@@ -35,6 +50,23 @@ export function decodePacket(raw: string): GamePacket | null {
   }
   if (parts[0] === 'V') {
     return {type: 'variant', variant: parts[1] === 'B' ? 'bolt' : 'classic'};
+  }
+  if (parts[0] === 'H' && parts.length >= 3) {
+    const name = parts[1].trim().slice(0, 16) || 'Peer';
+    const symbol = parts[2] === 'X' ? 'X' : 'O';
+    return {type: 'hello', name, symbol};
+  }
+  if (parts[0] === 'S' && parts.length >= 2) {
+    const symbol = parts[1] === 'X' ? 'X' : parts[1] === 'O' ? 'O' : null;
+    if (symbol) return {type: 'symbol', symbol};
+  }
+  if (parts[0] === 'P' && parts.length >= 2) {
+    const ts = Number(parts[1]);
+    if (Number.isFinite(ts)) return {type: 'ping', ts};
+  }
+  if (parts[0] === 'Q' && parts.length >= 2) {
+    const ts = Number(parts[1]);
+    if (Number.isFinite(ts)) return {type: 'pong', ts};
   }
   return null;
 }
@@ -67,6 +99,7 @@ interface NativeBluetoothPluginInterface {
   openBluetoothSettings: () => Promise<void>;
   makeDiscoverable: () => Promise<void>;
   getPairedDevices: () => Promise<{devices: NativeBluetoothDeviceInfo[]}>;
+  pairDevice: (options: {address: string}) => Promise<{initiated: boolean; alreadyBonded: boolean}>;
   startDiscovery: () => Promise<{started: boolean}>;
   stopDiscovery: () => Promise<void>;
   hostMatch: () => Promise<{listening: boolean}>;
@@ -87,6 +120,8 @@ interface CapacitorBridgeWindow {
     };
   };
 }
+
+let activeNativeSessionCleanup: (() => Promise<void>) | null = null;
 
 function getNativePlugin(): NativeBluetoothPluginInterface | null {
   if (typeof window === 'undefined') return null;
@@ -140,8 +175,21 @@ export async function listNativePairedDevices(): Promise<NativeBluetoothDeviceIn
   return Array.isArray(res?.devices) ? res.devices : [];
 }
 
+export async function pairNativeBluetoothDevice(address: string): Promise<{initiated: boolean; alreadyBonded: boolean}> {
+  const plugin = getNativePlugin();
+  if (!plugin) {
+    throw new Error('Native device Bluetooth is only available in the installed Android app.');
+  }
+  const granted = await ensureNativeBluetoothPermissions();
+  if (!granted) {
+    throw new Error('Bluetooth permission is required to pair devices.');
+  }
+  return plugin.pairDevice({address});
+}
+
 export async function startNativeDeviceScan(options: {
   onDeviceFound: (device: NativeBluetoothDeviceInfo) => void;
+  onDeviceBonded?: (device: NativeBluetoothDeviceInfo) => void;
   onFinished: () => void;
 }): Promise<() => Promise<void>> {
   const plugin = getNativePlugin();
@@ -165,13 +213,32 @@ export async function startNativeDeviceScan(options: {
     })
   );
 
+  const bondedHandle = await Promise.resolve(
+    plugin.addListener('deviceBonded', (payload) => {
+      const address = typeof payload.address === 'string' ? payload.address : '';
+      if (!address) return;
+      options.onDeviceBonded?.({
+        name: typeof payload.name === 'string' && payload.name ? payload.name : address,
+        address,
+        bonded: true,
+      });
+    })
+  );
+
   const finishHandle = await Promise.resolve(
     plugin.addListener('discoveryFinished', () => {
       options.onFinished();
     })
   );
 
-  await plugin.startDiscovery();
+  try {
+    await plugin.startDiscovery();
+  } catch (err) {
+    await foundHandle.remove();
+    await bondedHandle.remove();
+    await finishHandle.remove();
+    throw err;
+  }
 
   return async () => {
     try {
@@ -180,6 +247,7 @@ export async function startNativeDeviceScan(options: {
       // Ignore stop errors
     }
     await foundHandle.remove();
+    await bondedHandle.remove();
     await finishHandle.remove();
   };
 }
@@ -195,13 +263,21 @@ export async function startNativeBluetoothHost(options: {
     throw new Error('Native device Bluetooth is only available in the installed Android app.');
   }
 
+  if (activeNativeSessionCleanup) {
+    await activeNativeSessionCleanup();
+    activeNativeSessionCleanup = null;
+  }
+
   const granted = await ensureNativeBluetoothPermissions();
   if (!granted) {
     throw new Error('Bluetooth permission is required to host a match.');
   }
 
+  let disposed = false;
   const handles: PluginListenerHandle[] = [];
   const cleanupListeners = async () => {
+    if (disposed) return;
+    disposed = true;
     for (const h of handles) {
       try {
         await h.remove();
@@ -209,15 +285,18 @@ export async function startNativeBluetoothHost(options: {
         // Ignore
       }
     }
+    if (activeNativeSessionCleanup === cleanupListeners) {
+      activeNativeSessionCleanup = null;
+    }
   };
+  activeNativeSessionCleanup = cleanupListeners;
 
   handles.push(
     await Promise.resolve(
       plugin.addListener('packet', (payload) => {
-        if (typeof payload.data === 'string') {
-          const parsed = decodePacket(payload.data);
-          if (parsed) options.onPacket(parsed);
-        }
+        if (disposed || typeof payload.data !== 'string') return;
+        const parsed = decodePacket(payload.data);
+        if (parsed) options.onPacket(parsed);
       })
     )
   );
@@ -225,6 +304,7 @@ export async function startNativeBluetoothHost(options: {
   handles.push(
     await Promise.resolve(
       plugin.addListener('disconnected', () => {
+        if (disposed) return;
         cleanupListeners().catch(() => {});
         options.onDisconnect();
       })
@@ -234,6 +314,7 @@ export async function startNativeBluetoothHost(options: {
   handles.push(
     await Promise.resolve(
       plugin.addListener('connectionError', (payload) => {
+        if (disposed) return;
         cleanupListeners().catch(() => {});
         const msg = typeof payload.message === 'string' ? payload.message : 'Bluetooth host interrupted.';
         options.onError(msg);
@@ -244,6 +325,7 @@ export async function startNativeBluetoothHost(options: {
   handles.push(
     await Promise.resolve(
       plugin.addListener('connected', (payload) => {
+        if (disposed) return;
         const deviceName =
           typeof payload.deviceName === 'string' && payload.deviceName ? payload.deviceName : 'Bluetooth Friend';
         const session: BleSession = {
@@ -262,7 +344,12 @@ export async function startNativeBluetoothHost(options: {
     )
   );
 
-  await plugin.hostMatch();
+  try {
+    await plugin.hostMatch();
+  } catch (err) {
+    await cleanupListeners();
+    throw err;
+  }
 
   return {
     cancelHosting: () => {
@@ -282,13 +369,21 @@ export async function connectNativeBluetoothDevice(options: {
     throw new Error('Native device Bluetooth is only available in the installed Android app.');
   }
 
+  if (activeNativeSessionCleanup) {
+    await activeNativeSessionCleanup();
+    activeNativeSessionCleanup = null;
+  }
+
   const granted = await ensureNativeBluetoothPermissions();
   if (!granted) {
     throw new Error('Bluetooth permission is required.');
   }
 
+  let disposed = false;
   const handles: PluginListenerHandle[] = [];
   const cleanupListeners = async () => {
+    if (disposed) return;
+    disposed = true;
     for (const h of handles) {
       try {
         await h.remove();
@@ -296,15 +391,18 @@ export async function connectNativeBluetoothDevice(options: {
         // Ignore
       }
     }
+    if (activeNativeSessionCleanup === cleanupListeners) {
+      activeNativeSessionCleanup = null;
+    }
   };
+  activeNativeSessionCleanup = cleanupListeners;
 
   handles.push(
     await Promise.resolve(
       plugin.addListener('packet', (payload) => {
-        if (typeof payload.data === 'string') {
-          const parsed = decodePacket(payload.data);
-          if (parsed) options.onPacket(parsed);
-        }
+        if (disposed || typeof payload.data !== 'string') return;
+        const parsed = decodePacket(payload.data);
+        if (parsed) options.onPacket(parsed);
       })
     )
   );
@@ -312,6 +410,7 @@ export async function connectNativeBluetoothDevice(options: {
   handles.push(
     await Promise.resolve(
       plugin.addListener('disconnected', () => {
+        if (disposed) return;
         cleanupListeners().catch(() => {});
         options.onDisconnect();
       })
@@ -378,12 +477,16 @@ export async function connectBluetoothSerialSession(options: {
     });
   } catch (err) {
     if (err instanceof DOMException && err.name === 'NotFoundError') {
-      throw err;
+      throw new Error('No Bluetooth serial port selected.');
     }
     port = await nav.serial!.requestPort();
   }
 
-  await port.open({baudRate: 9600});
+  try {
+    await port.open({baudRate: 115200});
+  } catch {
+    await port.open({baudRate: 9600});
+  }
 
   const decoder = new TextDecoder();
   const encoder = new TextEncoder();
@@ -488,6 +591,7 @@ interface WebBluetoothDevice extends EventTarget {
 
 interface WebBluetoothNavigator {
   bluetooth?: {
+    getAvailability?: () => Promise<boolean>;
     requestDevice: (options: {
       filters?: Array<{services: string[]}>;
       acceptAllDevices?: boolean;
@@ -500,6 +604,19 @@ export function isWebBluetoothSupported(): boolean {
   if (typeof navigator === 'undefined') return false;
   const nav = navigator as unknown as WebBluetoothNavigator;
   return Boolean(nav.bluetooth && typeof nav.bluetooth.requestDevice === 'function');
+}
+
+export async function checkBrowserBluetoothAvailability(): Promise<boolean> {
+  if (!isWebBluetoothSupported()) return false;
+  const nav = navigator as unknown as WebBluetoothNavigator;
+  if (typeof nav.bluetooth?.getAvailability === 'function') {
+    try {
+      return await nav.bluetooth.getAvailability();
+    } catch {
+      return true;
+    }
+  }
+  return true;
 }
 
 export async function connectBleSession(options: {
@@ -533,14 +650,27 @@ export async function connectBleSession(options: {
 
   const decoder = new TextDecoder();
   const encoder = new TextEncoder();
+  let bleBuffer = '';
 
   const handleNotification = (event: Event) => {
     const target = event.target as WebBluetoothCharacteristic;
     if (!target.value) return;
-    const text = decoder.decode(target.value);
-    const packet = decodePacket(text);
-    if (packet) {
-      options.onPacket(packet);
+    const chunk = decoder.decode(target.value);
+    if (chunk.includes('\n')) {
+      bleBuffer += chunk;
+      const lines = bleBuffer.split(/\r?\n/);
+      bleBuffer = lines.pop() ?? '';
+      for (const line of lines) {
+        const packet = decodePacket(line);
+        if (packet) options.onPacket(packet);
+      }
+    } else {
+      const packet = decodePacket(chunk);
+      if (packet) {
+        options.onPacket(packet);
+      } else {
+        bleBuffer += chunk;
+      }
     }
   };
 
@@ -559,7 +689,7 @@ export async function connectBleSession(options: {
     deviceName: device.name || 'Bluetooth Peer',
     transportLabel: 'Browser BLE (GATT)',
     sendPacket: async (packet) => {
-      const payload = encoder.encode(encodePacket(packet));
+      const payload = encoder.encode(`${encodePacket(packet)}\n`);
       if (characteristic.writeValueWithResponse) {
         await characteristic.writeValueWithResponse(payload);
       } else if (characteristic.writeValueWithoutResponse) {

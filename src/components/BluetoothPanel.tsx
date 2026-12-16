@@ -1,11 +1,13 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {
+  Activity,
   Bluetooth,
   BluetoothConnected,
   BluetoothOff,
   Check,
   Copy,
   Info,
+  Link2,
   Radio,
   RefreshCw,
   Search,
@@ -13,6 +15,7 @@ import {
 } from 'lucide-react';
 import type {ConnectionStatus, Player} from '../types/game';
 import {
+  checkBrowserBluetoothAvailability,
   ensureNativeBluetoothPermissions,
   getNativeBluetoothStatus,
   isBluetoothSerialSupported,
@@ -21,6 +24,7 @@ import {
   listNativePairedDevices,
   makeDeviceBluetoothDiscoverable,
   openDeviceBluetoothSettings,
+  pairNativeBluetoothDevice,
   startNativeDeviceScan,
   TTT_BLE_CHAR_UUID,
   TTT_BLE_SERVICE_UUID,
@@ -33,8 +37,9 @@ interface BluetoothPanelProps {
   onHostNative: () => Promise<void>;
   onCancelHostNative: () => void;
   onConnectNativeDevice: (address: string) => Promise<void>;
-  onConnectSerialBluetooth: () => Promise<void>;
-  onConnectBle: (filterByService: boolean) => Promise<void>;
+  onConnectSerialBluetooth: (preferredSymbol: Player) => Promise<void>;
+  onConnectBle: (filterByService: boolean, preferredSymbol: Player) => Promise<void>;
+  onPingPeer: () => void;
   onDisconnect: () => void;
   onSelectSymbol: (symbol: Player) => void;
   onSwitchToP2P: () => void;
@@ -48,6 +53,7 @@ export const BluetoothPanel: React.FC<BluetoothPanelProps> = ({
   onConnectNativeDevice,
   onConnectSerialBluetooth,
   onConnectBle,
+  onPingPeer,
   onDisconnect,
   onSelectSymbol,
   onSwitchToP2P,
@@ -57,6 +63,8 @@ export const BluetoothPanel: React.FC<BluetoothPanelProps> = ({
   const bleSupported = isWebBluetoothSupported();
 
   const [nativeRole, setNativeRole] = useState<'host' | 'join'>('host');
+  const [webPreferredSymbol, setWebPreferredSymbol] = useState<Player>('X');
+  const [browserRadioAvailable, setBrowserRadioAvailable] = useState<boolean | null>(null);
   const [nativeState, setNativeState] = useState<{
     enabled: boolean;
     hasPermissions: boolean;
@@ -65,6 +73,7 @@ export const BluetoothPanel: React.FC<BluetoothPanelProps> = ({
   const [pairedDevices, setPairedDevices] = useState<NativeBluetoothDeviceInfo[]>([]);
   const [discoveredDevices, setDiscoveredDevices] = useState<NativeBluetoothDeviceInfo[]>([]);
   const [loadingPaired, setLoadingPaired] = useState(false);
+  const [pairingAddress, setPairingAddress] = useState<string | null>(null);
   const [scanningNearby, setScanningNearby] = useState(false);
   const [nativeWarning, setNativeWarning] = useState<string | null>(null);
   const stopScanRef = useRef<(() => Promise<void>) | null>(null);
@@ -99,6 +108,12 @@ export const BluetoothPanel: React.FC<BluetoothPanelProps> = ({
   }, [nativeAvailable]);
 
   useEffect(() => {
+    if (!nativeAvailable && bleSupported) {
+      void checkBrowserBluetoothAvailability().then(setBrowserRadioAvailable);
+    }
+  }, [nativeAvailable, bleSupported]);
+
+  useEffect(() => {
     if (nativeAvailable && connection.state === 'disconnected') {
       void loadNativeInfo();
     }
@@ -125,9 +140,17 @@ export const BluetoothPanel: React.FC<BluetoothPanelProps> = ({
       const stopFn = await startNativeDeviceScan({
         onDeviceFound: (device) => {
           setDiscoveredDevices((prev) => {
-            if (prev.some((d) => d.address === device.address)) return prev;
+            const idx = prev.findIndex((d) => d.address === device.address);
+            if (idx >= 0) return prev;
             return [...prev, device];
           });
+        },
+        onDeviceBonded: (device) => {
+          setPairingAddress((cur) => (cur === device.address ? null : cur));
+          setDiscoveredDevices((prev) =>
+            prev.map((d) => (d.address === device.address ? {...d, bonded: true} : d))
+          );
+          void loadNativeInfo();
         },
         onFinished: () => {
           setScanningNearby(false);
@@ -138,6 +161,24 @@ export const BluetoothPanel: React.FC<BluetoothPanelProps> = ({
     } catch (err) {
       setScanningNearby(false);
       setNativeWarning(err instanceof Error ? err.message : 'Could not scan nearby devices.');
+    }
+  };
+
+  const handlePairDevice = async (address: string) => {
+    setNativeWarning(null);
+    setPairingAddress(address);
+    try {
+      const res = await pairNativeBluetoothDevice(address);
+      if (res.alreadyBonded) {
+        setPairingAddress(null);
+        await loadNativeInfo();
+      } else if (!res.initiated) {
+        setPairingAddress(null);
+        setNativeWarning('Could not open pairing prompt. Use BT Settings above to pair manually.');
+      }
+    } catch (err) {
+      setPairingAddress(null);
+      setNativeWarning(err instanceof Error ? err.message : 'Pairing failed.');
     }
   };
 
@@ -164,6 +205,7 @@ export const BluetoothPanel: React.FC<BluetoothPanelProps> = ({
                 </p>
                 <p className="text-xs text-emerald-700 dark:text-emerald-300">
                   {connection.transportLabel || 'Connected via Bluetooth'}
+                  {typeof connection.lastPingMs === 'number' ? ` · ${connection.lastPingMs}ms` : ''}
                 </p>
               </div>
             </div>
@@ -176,31 +218,42 @@ export const BluetoothPanel: React.FC<BluetoothPanelProps> = ({
             </button>
           </div>
 
-          <div className="flex items-center justify-between pt-2 border-t border-emerald-200/70 dark:border-emerald-800/60">
-            <span className="text-xs font-medium text-slate-700 dark:text-slate-300">Your Mark</span>
-            <div className="flex items-center gap-1 p-1 rounded-lg bg-white/80 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-700">
-              {(['X', 'O'] as const).map((sym) => (
-                <button
-                  key={sym}
-                  type="button"
-                  onClick={() => onSelectSymbol(sym)}
-                  className={`min-w-[40px] min-h-[32px] px-3 rounded-md text-xs font-bold transition cursor-pointer ${
-                    connection.localSymbol === sym
-                      ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900'
-                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                  }`}
-                >
-                  {sym}
-                </button>
-              ))}
+          <div className="flex items-center justify-between gap-2 pt-2 border-t border-emerald-200/70 dark:border-emerald-800/60">
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-medium text-slate-700 dark:text-slate-300">Your Mark</span>
+              <div className="flex items-center gap-1 p-1 rounded-lg bg-white/80 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-700">
+                {(['X', 'O'] as const).map((sym) => (
+                  <button
+                    key={sym}
+                    type="button"
+                    onClick={() => onSelectSymbol(sym)}
+                    className={`min-w-[36px] min-h-[30px] px-2.5 rounded-md text-xs font-bold transition cursor-pointer ${
+                      connection.localSymbol === sym
+                        ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    {sym}
+                  </button>
+                ))}
+              </div>
             </div>
+
+            <button
+              type="button"
+              onClick={onPingPeer}
+              className="min-h-[32px] px-2.5 rounded-lg bg-white/90 dark:bg-slate-900/90 border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 flex items-center gap-1.5 hover:bg-white dark:hover:bg-slate-800 cursor-pointer"
+            >
+              <Activity className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+              <span>Test Ping</span>
+            </button>
           </div>
         </div>
       </div>
     );
   }
 
-  // Path 1: Native Device Bluetooth inside Android APK (Classic SPP + System Paired Devices)
+  // Path 1: Native Device Bluetooth inside Android APK (Dual Secure + Open RFCOMM SPP)
   if (nativeAvailable) {
     const mergedDevices = [...pairedDevices];
     for (const dev of discoveredDevices) {
@@ -217,7 +270,7 @@ export const BluetoothPanel: React.FC<BluetoothPanelProps> = ({
               Device Bluetooth
             </h3>
             <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5 leading-relaxed">
-              Uses your phone&apos;s built-in Classic Bluetooth. Pair once in system settings, then host or join offline.
+              One player taps <strong>Host Match</strong>, the other taps <strong>Join Device</strong> and connects.
             </p>
           </div>
           <button
@@ -232,7 +285,7 @@ export const BluetoothPanel: React.FC<BluetoothPanelProps> = ({
 
         {nativeState && !nativeState.hasPermissions && (
           <div className="rounded-xl border border-amber-300/70 dark:border-amber-700/60 bg-amber-50/70 dark:bg-amber-950/30 p-3 text-xs text-amber-900 dark:text-amber-200 flex items-center justify-between gap-2">
-            <span>Bluetooth permission needed to see paired devices.</span>
+            <span>Nearby Devices &amp; Advertise permissions are required.</span>
             <button
               type="button"
               onClick={async () => {
@@ -270,7 +323,7 @@ export const BluetoothPanel: React.FC<BluetoothPanelProps> = ({
                 : 'text-slate-600 dark:text-slate-400'
             }`}
           >
-            2. Join Paired (O)
+            2. Join Device (O)
           </button>
         </div>
 
@@ -284,7 +337,7 @@ export const BluetoothPanel: React.FC<BluetoothPanelProps> = ({
                       Listening on {nativeState?.deviceName || 'this device'}
                     </p>
                     <p className="text-xs text-sky-700 dark:text-sky-300 mt-0.5">
-                      Ask your friend to select this device under Join Paired.
+                      Ask your friend to select this phone under Join Device.
                     </p>
                   </div>
                   <button
@@ -344,7 +397,7 @@ export const BluetoothPanel: React.FC<BluetoothPanelProps> = ({
             {mergedDevices.length === 0 ? (
               <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/40 p-3.5 text-xs text-slate-600 dark:text-slate-400 space-y-2">
                 <p>No paired Bluetooth devices found yet.</p>
-                <p>Tap <strong>BT Settings</strong> above to pair your friend&apos;s phone or PC using Android Bluetooth, then tap <strong>Refresh Paired</strong>.</p>
+                <p>Tap <strong>Scan Nearby</strong> (make sure the host tapped <em>Make Phone Discoverable</em>) or pair once in <strong>BT Settings</strong>.</p>
               </div>
             ) : (
               <div className="space-y-1.5 max-h-56 overflow-y-auto pr-0.5">
@@ -361,14 +414,26 @@ export const BluetoothPanel: React.FC<BluetoothPanelProps> = ({
                         {dev.address} · {dev.bonded ? 'Paired' : 'Nearby'}
                       </p>
                     </div>
-                    <button
-                      type="button"
-                      disabled={connection.state === 'connecting'}
-                      onClick={() => void onConnectNativeDevice(dev.address)}
-                      className="min-h-[34px] px-3 rounded-lg bg-slate-900 text-white dark:bg-white dark:text-slate-900 text-xs font-semibold hover:opacity-90 disabled:opacity-50 shrink-0 cursor-pointer"
-                    >
-                      {connection.state === 'connecting' ? 'Connecting...' : 'Connect'}
-                    </button>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {!dev.bonded && (
+                        <button
+                          type="button"
+                          disabled={pairingAddress === dev.address}
+                          onClick={() => void handlePairDevice(dev.address)}
+                          className="min-h-[34px] px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+                        >
+                          {pairingAddress === dev.address ? 'Pairing...' : 'Pair'}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={connection.state === 'connecting'}
+                        onClick={() => void onConnectNativeDevice(dev.address)}
+                        className="min-h-[34px] px-3 rounded-lg bg-slate-900 text-white dark:bg-white dark:text-slate-900 text-xs font-semibold hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                      >
+                        {connection.state === 'connecting' ? 'Connecting...' : 'Connect'}
+                      </button>
+                    </div>
                   </div>
                 ))}
               </div>
@@ -385,18 +450,18 @@ export const BluetoothPanel: React.FC<BluetoothPanelProps> = ({
     );
   }
 
-  // Path 2: Web Browser (Desktop System Bluetooth Serial SPP + Browser BLE Fallback)
+  // Path 2: Web Browser (Desktop System Bluetooth Serial SPP + Browser BLE + Direct Link option)
   return (
     <div className="space-y-4">
       <div className="flex items-start justify-between gap-3">
         <div>
           <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
-            Device Bluetooth
+            Bluetooth Play
           </h3>
           <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5 leading-relaxed">
             {serialSupported
-              ? 'Connect to a device paired in your computer’s Bluetooth settings (Classic SPP), or use the Android APK for phone-to-phone Bluetooth.'
-              : 'Web browsers cannot access your phone’s built-in Classic Bluetooth directly. Install the Android APK for native Bluetooth, or use Direct Link.'}
+              ? 'Connect to a Bluetooth SPP port paired in your OS Bluetooth settings, or use the Android APK for phone-to-phone Bluetooth.'
+              : 'Mobile & non-Chromium browsers cannot open Classic phone-to-phone Bluetooth sockets directly. Use Direct Link in browser, or install the Android APK.'}
           </p>
         </div>
         {bleSupported && (
@@ -406,67 +471,104 @@ export const BluetoothPanel: React.FC<BluetoothPanelProps> = ({
             className="min-h-[36px] px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Info className="w-3.5 h-3.5" />
-            <span>{showSpec ? 'Hide UUIDs' : 'GATT Spec'}</span>
+            <span>{showSpec ? 'Hide Spec' : 'Protocol'}</span>
           </button>
         )}
       </div>
+
+      {/* Role / Starting Mark selector for web Bluetooth */}
+      {(serialSupported || bleSupported) && (
+        <div className="flex items-center justify-between gap-2 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/80 px-3 py-2">
+          <span className="text-xs font-medium text-slate-600 dark:text-slate-300">
+            Your Starting Mark
+          </span>
+          <div className="flex items-center gap-1 p-0.5 rounded-lg bg-slate-200/70 dark:bg-slate-900">
+            {(['X', 'O'] as Player[]).map((sym) => (
+              <button
+                key={sym}
+                type="button"
+                onClick={() => setWebPreferredSymbol(sym)}
+                className={`min-w-[44px] min-h-[30px] px-2.5 rounded-md text-xs font-bold transition cursor-pointer ${
+                  webPreferredSymbol === sym
+                    ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs'
+                    : 'text-slate-500 dark:text-slate-400'
+                }`}
+              >
+                {sym} {sym === 'X' ? '(1st)' : '(2nd)'}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
 
       {serialSupported && (
         <div className="space-y-2.5">
           <button
             type="button"
             disabled={connection.state === 'connecting'}
-            onClick={onConnectSerialBluetooth}
+            onClick={() => void onConnectSerialBluetooth(webPreferredSymbol)}
             className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-slate-900 text-white dark:bg-white dark:text-slate-900 text-sm font-semibold flex items-center justify-center gap-2 hover:opacity-90 disabled:opacity-60 transition cursor-pointer"
           >
             <Bluetooth className="w-4 h-4 shrink-0" />
             <span>
-              {connection.state === 'connecting' ? 'Connecting...' : 'Connect Paired Bluetooth Device'}
+              {connection.state === 'connecting' ? 'Connecting...' : 'Connect Paired Bluetooth Port'}
             </span>
           </button>
           <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-            Pair the phone or PC in Windows/macOS/Linux system Bluetooth settings first, then pick its Bluetooth SPP port here.
+            On desktop: pair the peer device in system Bluetooth settings first (with an incoming/outgoing COM SPP port), then select it here.
           </p>
         </div>
       )}
 
-      {!serialSupported && !bleSupported && (
-        <div className="rounded-xl border border-amber-300/70 dark:border-amber-700/60 bg-amber-50/70 dark:bg-amber-950/30 p-3.5 text-xs text-amber-900 dark:text-amber-200 space-y-2.5">
-          <div className="flex items-center gap-2 font-semibold">
-            <BluetoothOff className="w-4 h-4 shrink-0" />
-            <span>Built-in device Bluetooth requires the Android APK or Desktop Chrome/Edge</span>
+      {!serialSupported && (
+        <div className="rounded-xl border border-sky-300/70 dark:border-sky-800/70 bg-sky-50/70 dark:bg-sky-950/30 p-3.5 text-xs text-slate-700 dark:text-slate-200 space-y-2.5">
+          <div className="flex items-center gap-2 font-semibold text-slate-900 dark:text-white">
+            <BluetoothOff className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
+            <span>Playing two phones in a browser?</span>
           </div>
-          <p className="leading-relaxed">
-            For instant offline two-device play right in this browser without installing the APK, use <strong>Two-Device Direct Link</strong>.
+          <p className="leading-relaxed text-slate-600 dark:text-slate-300">
+            Web browsers block phone-to-phone Classic Bluetooth for security. For instant nearby play right here in any browser, switch to <strong>Direct Link</strong> (uses QR/short code), or install the <strong>Android APK</strong> for true Classic Bluetooth.
           </p>
           <button
             type="button"
             onClick={onSwitchToP2P}
-            className="inline-flex items-center min-h-[38px] px-3.5 py-1.5 rounded-lg bg-slate-900 text-white dark:bg-white dark:text-slate-900 text-xs font-semibold cursor-pointer"
+            className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-1.5 rounded-lg bg-slate-900 text-white dark:bg-white dark:text-slate-900 text-xs font-semibold cursor-pointer"
           >
-            Use Two-Device Direct Link
+            <Link2 className="w-3.5 h-3.5" />
+            <span>Switch to Direct Link</span>
           </button>
         </div>
       )}
 
       {bleSupported && (
         <div className="space-y-2.5 border-t border-slate-200/80 dark:border-slate-800 pt-3">
-          {serialSupported ? (
-            <button
-              type="button"
-              onClick={() => setShowBleFallback((v) => !v)}
-              className="text-xs font-semibold text-slate-600 dark:text-slate-300 hover:underline cursor-pointer"
-            >
-              {showBleFallback ? 'Hide Browser BLE GATT options' : 'Use Browser BLE GATT (for BLE peripherals)'}
-            </button>
-          ) : null}
+          <div className="flex items-center justify-between gap-2">
+            {serialSupported ? (
+              <button
+                type="button"
+                onClick={() => setShowBleFallback((v) => !v)}
+                className="text-xs font-semibold text-slate-600 dark:text-slate-300 hover:underline cursor-pointer"
+              >
+                {showBleFallback ? 'Hide BLE GATT Scanner' : 'Use BLE GATT Scanner (peripherals)'}
+              </button>
+            ) : (
+              <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                Browser BLE GATT Peripheral
+              </span>
+            )}
+            {browserRadioAvailable === false && (
+              <span className="text-[11px] text-rose-600 dark:text-rose-400">
+                No BT radio detected
+              </span>
+            )}
+          </div>
 
           {(!serialSupported || showBleFallback) && (
             <div className="flex flex-col sm:flex-row gap-2">
               <button
                 type="button"
                 disabled={connection.state === 'connecting'}
-                onClick={() => onConnectBle(true)}
+                onClick={() => void onConnectBle(true, webPreferredSymbol)}
                 className="flex-1 min-h-[42px] px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs font-semibold flex items-center justify-center gap-2 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-60 transition whitespace-nowrap cursor-pointer"
               >
                 <Bluetooth className="w-4 h-4 shrink-0" />
@@ -476,7 +578,7 @@ export const BluetoothPanel: React.FC<BluetoothPanelProps> = ({
               <button
                 type="button"
                 disabled={connection.state === 'connecting'}
-                onClick={() => onConnectBle(false)}
+                onClick={() => void onConnectBle(false, webPreferredSymbol)}
                 className="min-h-[42px] px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold flex items-center justify-center gap-1.5 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-60 transition whitespace-nowrap cursor-pointer"
               >
                 <BluetoothConnected className="w-4 h-4 shrink-0" />
@@ -496,11 +598,11 @@ export const BluetoothPanel: React.FC<BluetoothPanelProps> = ({
       {showSpec && (
         <div className="rounded-xl bg-slate-100 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 p-3.5 space-y-2.5 text-xs">
           <p className="font-semibold text-slate-900 dark:text-white">
-            BLE GATT Service Protocol
+            Bluetooth Protocol Spec
           </p>
           <div className="space-y-1.5">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-slate-500 dark:text-slate-400">Service UUID</span>
+              <span className="text-slate-500 dark:text-slate-400">GATT Service</span>
               <button
                 type="button"
                 onClick={() => handleCopy('svc', TTT_BLE_SERVICE_UUID)}
@@ -511,7 +613,7 @@ export const BluetoothPanel: React.FC<BluetoothPanelProps> = ({
               </button>
             </div>
             <div className="flex items-center justify-between gap-2">
-              <span className="text-slate-500 dark:text-slate-400">Move Char UUID</span>
+              <span className="text-slate-500 dark:text-slate-400">Move Char</span>
               <button
                 type="button"
                 onClick={() => handleCopy('chr', TTT_BLE_CHAR_UUID)}
@@ -523,7 +625,7 @@ export const BluetoothPanel: React.FC<BluetoothPanelProps> = ({
             </div>
           </div>
           <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-            Classic SPP (Android APK &amp; Desktop Serial) uses standard UUID <code className="font-mono-tabular">00001101-0000-1000-8000-00805F9B34FB</code> with newline-delimited <code className="font-mono-tabular">M:4:O</code> / <code className="font-mono-tabular">R:C</code> packets.
+            Uses newline-delimited frames (<code className="font-mono-tabular">M:4:O</code>, <code className="font-mono-tabular">H:Name:X</code>, <code className="font-mono-tabular">S:O</code>, <code className="font-mono-tabular">R:C</code>, <code className="font-mono-tabular">P:ts</code>).
           </p>
         </div>
       )}

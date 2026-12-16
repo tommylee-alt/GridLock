@@ -1,19 +1,44 @@
 import React, {useEffect, useState} from 'react';
-import {Check, Download, Monitor, Moon, RefreshCw, RotateCcw, Smartphone, Sun, Trash2, X} from 'lucide-react';
+import {
+  Check,
+  Download,
+  Loader2,
+  LogOut,
+  MessageSquare,
+  Monitor,
+  Moon,
+  RefreshCw,
+  RotateCcw,
+  ShieldCheck,
+  Smartphone,
+  Sun,
+  Trash2,
+  X,
+} from 'lucide-react';
+import type {User} from 'firebase/auth';
+import {auth, onAuthStateChanged, signInWithGoogleAccount, signOutAccount} from '../firebase';
 import {useOnlineStatus} from '../hooks/useOnlineStatus';
 import {usePWAInstall} from '../hooks/usePWAInstall';
 import type {MatchPreferences} from '../types/game';
-import {THEME_PRESETS, type BoardThemeId} from '../utils/themePresets';
+import {renamePlayerUsername} from '../utils/playerDatabase';
+import {ADMIN_EMAIL} from '../utils/remoteConfig';
+import {THEME_PRESETS, type BoardThemeId, type ThemePreset} from '../utils/themePresets';
 
 interface SettingsModalProps {
   open: boolean;
   prefs: MatchPreferences;
+  availableThemes: ThemePreset[];
   needRefresh: boolean;
   isCheckingUpdate: boolean;
   updateCheckMessage: string | null;
+  remoteLastSyncedAt: number | null;
+  feedbackEnabled?: boolean;
   onCheckForUpdates: () => Promise<boolean>;
+  onSyncRemoteConfig: () => Promise<boolean>;
+  onPublishDefaultConfig: () => Promise<void>;
   onApplyUpdate: () => Promise<void>;
   onUpdatePrefs: (patch: Partial<MatchPreferences>) => void;
+  onOpenFeedback: () => void;
   onResetAllStats: () => void;
   onRestoreDefaults: () => void;
   onClose: () => void;
@@ -60,12 +85,18 @@ const ToggleRow: React.FC<ToggleRowProps> = ({label, description, checked, onCha
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   open,
   prefs,
+  availableThemes,
   needRefresh,
   isCheckingUpdate,
   updateCheckMessage,
+  remoteLastSyncedAt,
+  feedbackEnabled = true,
   onCheckForUpdates,
+  onSyncRemoteConfig,
+  onPublishDefaultConfig,
   onApplyUpdate,
   onUpdatePrefs,
+  onOpenFeedback,
   onResetAllStats,
   onRestoreDefaults,
   onClose,
@@ -73,6 +104,23 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const {isInstallable, isInstalled, isIOS, isDesktop, isMacSafari, install} = usePWAInstall();
   const isOnline = useOnlineStatus();
   const [showReinstallHelp, setShowReinstallHelp] = useState(false);
+
+  const [usernameDraft, setUsernameDraft] = useState(prefs.onlineName);
+  const [renaming, setRenaming] = useState(false);
+  const [renameMsg, setRenameMsg] = useState<{ok: boolean; text: string} | null>(null);
+  const [authUser, setAuthUser] = useState<User | null>(() => auth.currentUser);
+  const [authBusy, setAuthBusy] = useState(false);
+  const [configActionMsg, setConfigActionMsg] = useState<string | null>(null);
+  const [seedingConfig, setSeedingConfig] = useState(false);
+
+  useEffect(() => {
+    setUsernameDraft(prefs.onlineName);
+    setRenameMsg(null);
+  }, [prefs.onlineName, open]);
+
+  useEffect(() => {
+    return onAuthStateChanged(auth, (u) => setAuthUser(u));
+  }, []);
 
   useEffect(() => {
     if (!open) return;
@@ -87,6 +135,67 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   if (!open) return null;
 
+  const handleRenameSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setRenaming(true);
+    setRenameMsg(null);
+    try {
+      const res = await renamePlayerUsername(prefs.playerId, usernameDraft);
+      onUpdatePrefs({
+        onlineName: res.username,
+        profileCompleted: true,
+        profileSynced: true,
+      });
+      setRenameMsg({ok: true, text: 'Username updated across leaderboard and online play.'});
+    } catch (err) {
+      setRenameMsg({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Unable to update username.',
+      });
+    } finally {
+      setRenaming(false);
+    }
+  };
+
+  const handleGoogleAuth = async () => {
+    setAuthBusy(true);
+    try {
+      if (authUser) {
+        await signOutAccount();
+      } else {
+        await signInWithGoogleAccount();
+      }
+    } catch {
+      // Popup closed or blocked
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const isAdminAccount = Boolean(
+    authUser && authUser.emailVerified && authUser.email === ADMIN_EMAIL
+  );
+
+  const handlePublishDefaults = async () => {
+    setSeedingConfig(true);
+    setConfigActionMsg(null);
+    try {
+      await onPublishDefaultConfig();
+      setConfigActionMsg('Published default aiSettings, themes, and announcements to Firestore config.');
+    } catch (err) {
+      setConfigActionMsg(
+        err instanceof Error ? err.message : 'Unable to publish Firestore config defaults.'
+      );
+    } finally {
+      setSeedingConfig(false);
+    }
+  };
+
+  const handleCombinedUpdateCheck = async () => {
+    setConfigActionMsg(null);
+    await Promise.all([onCheckForUpdates(), onSyncRemoteConfig().catch(() => false)]);
+  };
+
   const themeModes: ReadonlyArray<{
     id: MatchPreferences['theme'];
     label: string;
@@ -97,7 +206,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     {id: 'dark', label: 'Dark', icon: <Moon className="w-3.5 h-3.5 shrink-0" />},
   ];
 
-  const boardThemeList = Object.values(THEME_PRESETS);
+  const boardThemeList =
+    availableThemes.length > 0 ? availableThemes : Object.values(THEME_PRESETS);
 
   return (
     <div
@@ -117,7 +227,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               Settings
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Themes, feedback, and match rules · Saved offline
+              Themes, player profile, updates &amp; feedback
             </p>
           </div>
           <button
@@ -132,8 +242,67 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
         {/* Scrollable Content */}
         <div className="flex-1 overflow-y-auto px-5 py-5 space-y-6">
+          {/* Player Identity */}
+          <section className="space-y-3">
+            <div className="flex items-center justify-between">
+              <h3 className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                Player Profile &amp; Unique ID
+              </h3>
+              <span className="font-mono-tabular text-xs font-bold text-slate-900 dark:text-white">
+                {prefs.playerId}
+              </span>
+            </div>
+
+            <form onSubmit={handleRenameSubmit} className="flex gap-2">
+              <input
+                type="text"
+                maxLength={16}
+                value={usernameDraft}
+                onChange={(e) => {
+                  setUsernameDraft(e.target.value);
+                  if (renameMsg) setRenameMsg(null);
+                }}
+                placeholder="Choose username"
+                className="flex-1 min-h-[40px] px-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-sky-500"
+              />
+              <button
+                type="submit"
+                disabled={renaming || !isOnline || usernameDraft.trim() === prefs.onlineName}
+                className="min-h-[40px] px-3.5 rounded-xl bg-slate-900 text-white dark:bg-white dark:text-slate-900 text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+              >
+                {renaming ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <span>Save</span>}
+              </button>
+            </form>
+
+            {renameMsg && (
+              <p className={`text-xs ${renameMsg.ok ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
+                {renameMsg.text}
+              </p>
+            )}
+
+            <div className="flex items-center justify-between gap-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-800 px-3.5 py-2.5">
+              <div className="min-w-0 text-xs">
+                <p className="font-medium text-slate-800 dark:text-slate-200 truncate">
+                  {authUser ? `Signed in: ${authUser.displayName || authUser.email}` : 'Google Account (Optional)'}
+                </p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {authUser ? 'Linked for saved feedback history' : 'Link Google to keep feedback & profile verified'}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={authBusy}
+                onClick={handleGoogleAuth}
+                className="min-h-[34px] px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5 shrink-0 cursor-pointer"
+              >
+                {authUser ? <LogOut className="w-3.5 h-3.5" /> : <ShieldCheck className="w-3.5 h-3.5 text-sky-500" />}
+                <span>{authUser ? 'Sign Out' : 'Link'}</span>
+              </button>
+            </div>
+          </section>
+
           {/* Appearance Mode */}
-          <section className="space-y-2.5">
+          <section className="space-y-2.5 border-t border-slate-200/80 dark:border-slate-800 pt-5">
             <h3 className="text-xs font-semibold text-slate-500 dark:text-slate-400">
               Color Mode
             </h3>
@@ -159,11 +328,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           </section>
 
-          {/* Board Theme Presets */}
+          {/* Board Theme Presets with Live SVG Swatch */}
           <section className="space-y-2.5 border-t border-slate-200/80 dark:border-slate-800 pt-5">
-            <h3 className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-              Board &amp; Mark Theme
-            </h3>
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                Board &amp; Surface Themes
+              </h3>
+              {remoteLastSyncedAt && (
+                <span className="text-[11px] text-slate-400 dark:text-slate-500">
+                  Live synced
+                </span>
+              )}
+            </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               {boardThemeList.map((preset) => {
                 const selected = prefs.boardTheme === preset.id;
@@ -174,22 +350,39 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     onClick={() => onUpdatePrefs({boardTheme: preset.id as BoardThemeId})}
                     className={`text-left p-3 rounded-xl border transition cursor-pointer ${
                       selected
-                        ? 'border-slate-900 dark:border-white bg-slate-50 dark:bg-slate-800/70'
+                        ? 'border-slate-900 dark:border-white bg-slate-50 dark:bg-slate-800/75 ring-1 ring-slate-900/15 dark:ring-white/20'
                         : 'border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2">
+                      <svg
+                        viewBox="0 0 68 24"
+                        className="w-[68px] h-6 shrink-0"
+                        aria-hidden="true"
+                      >
+                        <rect width="68" height="24" rx="6" fill={preset.swatchBoardHex} />
+                        <rect x="4" y="4" width="16" height="16" rx="3" fill={preset.swatchCellHex} />
+                        <rect x="26" y="4" width="16" height="16" rx="3" fill={preset.swatchCellHex} />
+                        <rect x="48" y="4" width="16" height="16" rx="3" fill={preset.swatchCellHex} />
+                        <line x1="8" y1="8" x2="16" y2="16" stroke={preset.xStrokeHex} strokeWidth="2.4" strokeLinecap="round" />
+                        <line x1="16" y1="8" x2="8" y2="16" stroke={preset.xStrokeHex} strokeWidth="2.4" strokeLinecap="round" />
+                        <circle cx="34" cy="12" r="4.2" fill="none" stroke={preset.oStrokeHex} strokeWidth="2.3" />
+                        <line x1="52" y1="8" x2="60" y2="16" stroke={preset.xStrokeHex} strokeWidth="2.4" strokeLinecap="round" />
+                        <line x1="60" y1="8" x2="52" y2="16" stroke={preset.xStrokeHex} strokeWidth="2.4" strokeLinecap="round" />
+                      </svg>
                       <div className="flex items-center gap-1.5">
-                        <span className={`w-3.5 h-3.5 rounded-full ${preset.swatchX}`} />
-                        <span className={`w-3.5 h-3.5 rounded-full ${preset.swatchO}`} />
-                        <span className={`w-3.5 h-3.5 rounded-sm border border-black/10 ${preset.swatchBoard}`} />
+                        {(preset.badge || preset.featured) && (
+                          <span className="px-1.5 py-0.5 rounded-md bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px] font-bold">
+                            {preset.badge || 'Featured'}
+                          </span>
+                        )}
+                        {selected && <Check className="w-4 h-4 text-slate-900 dark:text-white shrink-0" />}
                       </div>
-                      {selected && <Check className="w-4 h-4 text-slate-900 dark:text-white shrink-0" />}
                     </div>
                     <p className="mt-2 text-sm font-semibold text-slate-900 dark:text-white">
                       {preset.name}
                     </p>
-                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
                       {preset.description}
                     </p>
                   </button>
@@ -201,7 +394,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           {/* Audio, Haptics & Visuals */}
           <section className="space-y-1 border-t border-slate-200/80 dark:border-slate-800 pt-5">
             <h3 className="text-xs font-semibold text-slate-500 dark:text-slate-400 mb-1">
-              Feedback &amp; Display
+              Sound &amp; Board Display
             </h3>
             <ToggleRow
               label="Sound Effects"
@@ -288,7 +481,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           <section className="space-y-3 border-t border-slate-200/80 dark:border-slate-800 pt-5">
             <div className="flex items-center justify-between gap-2">
               <h3 className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-                App Updates &amp; Offline Access
+                App Updates &amp; Feedback
               </h3>
               <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
                 {isInstalled ? 'Installed' : 'Browser'} · {isOnline ? 'Online' : 'Offline'}
@@ -297,7 +490,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
             <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-800 p-3.5 space-y-3">
               <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-                All game modes, AI, themes, and stats are cached on your device for offline use. When connected, check for updates or reinstall without losing saved scores.
+                All game modes, AI, themes, and stats work offline. Check for updates whenever connected or send feedback linked to your Player ID.
               </p>
 
               <div className="flex flex-col sm:flex-row gap-2">
@@ -314,7 +507,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <button
                     type="button"
                     disabled={isCheckingUpdate}
-                    onClick={onCheckForUpdates}
+                    onClick={handleCombinedUpdateCheck}
                     className="flex-1 min-h-[42px] px-4 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 text-xs font-semibold flex items-center justify-center gap-2 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-60 transition cursor-pointer"
                   >
                     <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${isCheckingUpdate ? 'animate-spin' : ''}`} />
@@ -347,9 +540,35 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </button>
               </div>
 
-              {updateCheckMessage && (
+              {feedbackEnabled && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenFeedback();
+                  }}
+                  className="w-full min-h-[40px] px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-800 dark:text-slate-200 flex items-center justify-center gap-2 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
+                >
+                  <MessageSquare className="w-3.5 h-3.5 shrink-0 text-sky-500" />
+                  <span>Send App Feedback (ID: {prefs.playerId})</span>
+                </button>
+              )}
+
+              {isAdminAccount && (
+                <button
+                  type="button"
+                  disabled={seedingConfig || !isOnline}
+                  onClick={handlePublishDefaults}
+                  className="w-full min-h-[38px] px-4 py-2 rounded-xl border border-amber-300/80 dark:border-amber-700/80 bg-amber-50/70 dark:bg-amber-950/30 text-xs font-semibold text-amber-900 dark:text-amber-200 flex items-center justify-center gap-2 hover:opacity-90 disabled:opacity-50 transition cursor-pointer"
+                >
+                  {seedingConfig ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ShieldCheck className="w-3.5 h-3.5 shrink-0" />}
+                  <span>Sync Default Config Docs to Firestore</span>
+                </button>
+              )}
+
+              {(updateCheckMessage || configActionMsg) && (
                 <p className="text-xs text-slate-600 dark:text-slate-300">
-                  {updateCheckMessage}
+                  {configActionMsg || updateCheckMessage}
                 </p>
               )}
 
@@ -387,7 +606,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               className="flex-1 min-h-[44px] px-4 py-2.5 rounded-xl border border-rose-200 dark:border-rose-900/60 text-rose-700 dark:text-rose-400 text-xs font-semibold flex items-center justify-center gap-2 hover:bg-rose-50 dark:hover:bg-rose-950/30 transition cursor-pointer"
             >
               <Trash2 className="w-4 h-4 shrink-0" />
-              <span>Clear All Scores</span>
+              <span>Clear Local Scores</span>
             </button>
             <button
               type="button"

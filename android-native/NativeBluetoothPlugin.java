@@ -12,6 +12,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
+import android.location.LocationManager;
 import android.os.Build;
 import android.provider.Settings;
 import androidx.core.content.ContextCompat;
@@ -33,6 +34,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 @CapacitorPlugin(
     name = "NativeBluetooth",
@@ -57,12 +59,15 @@ import java.util.concurrent.Executors;
 )
 public class NativeBluetoothPlugin extends Plugin {
     private static final UUID SPP_UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB");
+    private static final UUID APP_OPEN_UUID = UUID.fromString("e5c40001-7b2a-4c3f-9d1a-8f5b2e1c0001");
     private static final String SERVICE_NAME = "GridlockXO";
 
     private final ExecutorService socketExecutor = Executors.newCachedThreadPool();
     private final ExecutorService writerExecutor = Executors.newSingleThreadExecutor();
+    private final Object writeLock = new Object();
 
-    private volatile BluetoothServerSocket serverSocket;
+    private volatile BluetoothServerSocket secureServerSocket;
+    private volatile BluetoothServerSocket insecureServerSocket;
     private volatile BluetoothSocket activeSocket;
     private volatile boolean manualDisconnect = false;
 
@@ -81,9 +86,20 @@ public class NativeBluetoothPlugin extends Plugin {
     private boolean hasBluetoothPermissions() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             return ContextCompat.checkSelfPermission(getContext(), Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
-                && ContextCompat.checkSelfPermission(getContext(), Manifest.permission.BLUETOOTH_SCAN) == PackageManager.PERMISSION_GRANTED;
+                && ContextCompat.checkSelfPermission(getContext(), Manifest.permission.BLUETOOTH_SCAN) == PackageManager.PERMISSION_GRANTED
+                && ContextCompat.checkSelfPermission(getContext(), Manifest.permission.BLUETOOTH_ADVERTISE) == PackageManager.PERMISSION_GRANTED;
         }
         return ContextCompat.checkSelfPermission(getContext(), Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private boolean isLocationEnabled() {
+        LocationManager lm = (LocationManager) getContext().getSystemService(Context.LOCATION_SERVICE);
+        if (lm == null) return true;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            return lm.isLocationEnabled();
+        }
+        return lm.isProviderEnabled(LocationManager.GPS_PROVIDER)
+            || lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER);
     }
 
     private String safeDeviceName(BluetoothDevice device) {
@@ -160,7 +176,7 @@ public class NativeBluetoothPlugin extends Plugin {
     @SuppressLint("MissingPermission")
     public void makeDiscoverable(PluginCall call) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !hasBluetoothPermissions()) {
-            call.reject("Bluetooth permission is required first.");
+            call.reject("Bluetooth permissions (Connect, Scan, Advertise) are required first.");
             return;
         }
         if (getActivity() == null) {
@@ -185,7 +201,7 @@ public class NativeBluetoothPlugin extends Plugin {
             call.reject("Bluetooth is not available on this device.");
             return;
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !hasBluetoothPermissions()) {
+        if (!hasBluetoothPermissions()) {
             call.reject("Bluetooth permission is required.");
             return;
         }
@@ -218,6 +234,47 @@ public class NativeBluetoothPlugin extends Plugin {
 
     @PluginMethod
     @SuppressLint("MissingPermission")
+    public void pairDevice(PluginCall call) {
+        String address = call.getString("address");
+        if (address == null || address.trim().isEmpty()) {
+            call.reject("Device address is required.");
+            return;
+        }
+        BluetoothAdapter adapter = getAdapter();
+        if (adapter == null || !adapter.isEnabled()) {
+            call.reject("Please turn on device Bluetooth first.");
+            return;
+        }
+        if (!hasBluetoothPermissions()) {
+            call.reject("Bluetooth permission is required.");
+            return;
+        }
+
+        try {
+            if (adapter.isDiscovering()) {
+                adapter.cancelDiscovery();
+            }
+            BluetoothDevice device = adapter.getRemoteDevice(address.trim());
+            if (device.getBondState() == BluetoothDevice.BOND_BONDED) {
+                JSObject ret = new JSObject();
+                ret.put("initiated", false);
+                ret.put("alreadyBonded", true);
+                call.resolve(ret);
+                return;
+            }
+            registerDiscoveryReceiver();
+            boolean started = device.createBond();
+            JSObject ret = new JSObject();
+            ret.put("initiated", started);
+            ret.put("alreadyBonded", false);
+            call.resolve(ret);
+        } catch (Exception ex) {
+            call.reject("Could not initiate Bluetooth pairing.", ex);
+        }
+    }
+
+    @PluginMethod
+    @SuppressLint("MissingPermission")
     public void startDiscovery(PluginCall call) {
         BluetoothAdapter adapter = getAdapter();
         if (adapter == null) {
@@ -225,11 +282,15 @@ public class NativeBluetoothPlugin extends Plugin {
             return;
         }
         if (!hasBluetoothPermissions()) {
-            call.reject("Bluetooth and location permissions are required to scan nearby devices.");
+            call.reject("Bluetooth and Nearby Devices permissions are required to scan.");
             return;
         }
         if (!adapter.isEnabled()) {
             call.reject("Please turn on device Bluetooth first.");
+            return;
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S && !isLocationEnabled()) {
+            call.reject("Turn on phone Location service so Android can scan nearby Bluetooth devices.");
             return;
         }
 
@@ -241,8 +302,12 @@ public class NativeBluetoothPlugin extends Plugin {
                 adapter.cancelDiscovery();
             }
             boolean started = adapter.startDiscovery();
+            if (!started) {
+                call.reject("Bluetooth discovery could not start. Verify Bluetooth and Location are enabled.");
+                return;
+            }
             JSObject ret = new JSObject();
-            ret.put("started", started);
+            ret.put("started", true);
             call.resolve(ret);
         } catch (SecurityException ex) {
             call.reject("Permission denied starting Bluetooth discovery.", ex);
@@ -291,6 +356,17 @@ public class NativeBluetoothPlugin extends Plugin {
                     }
                     payload.put("bonded", bonded);
                     notifyListeners("deviceFound", payload);
+                } else if (BluetoothDevice.ACTION_BOND_STATE_CHANGED.equals(action)) {
+                    BluetoothDevice device = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                        ? intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice.class)
+                        : intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE);
+                    if (device != null && device.getBondState() == BluetoothDevice.BOND_BONDED) {
+                        JSObject payload = new JSObject();
+                        payload.put("name", safeDeviceName(device));
+                        payload.put("address", device.getAddress());
+                        payload.put("bonded", true);
+                        notifyListeners("deviceBonded", payload);
+                    }
                 } else if (BluetoothAdapter.ACTION_DISCOVERY_FINISHED.equals(action)) {
                     notifyListeners("discoveryFinished", new JSObject());
                 }
@@ -299,9 +375,44 @@ public class NativeBluetoothPlugin extends Plugin {
 
         IntentFilter filter = new IntentFilter();
         filter.addAction(BluetoothDevice.ACTION_FOUND);
+        filter.addAction(BluetoothDevice.ACTION_BOND_STATE_CHANGED);
         filter.addAction(BluetoothAdapter.ACTION_DISCOVERY_FINISHED);
         ContextCompat.registerReceiver(getContext(), discoveryReceiver, filter, ContextCompat.RECEIVER_EXPORTED);
         discoveryRegistered = true;
+    }
+
+    private void acceptOnServerSocket(
+        BluetoothServerSocket srv,
+        AtomicBoolean acceptedOnce
+    ) {
+        try {
+            BluetoothSocket accepted = srv.accept();
+            if (accepted != null && acceptedOnce.compareAndSet(false, true)) {
+                closeServerSocketsQuietly();
+                activeSocket = accepted;
+                BluetoothDevice remote = accepted.getRemoteDevice();
+                JSObject connPayload = new JSObject();
+                connPayload.put("deviceName", safeDeviceName(remote));
+                connPayload.put("address", remote.getAddress());
+                connPayload.put("role", "host");
+                notifyListeners("connected", connPayload);
+                startReaderLoop(accepted);
+            } else if (accepted != null) {
+                try {
+                    accepted.close();
+                } catch (IOException ignored) {
+                }
+            }
+        } catch (IOException | SecurityException ex) {
+            if (!manualDisconnect && !acceptedOnce.get()) {
+                // Only emit error if BOTH server sockets are closed
+                if (secureServerSocket == null && insecureServerSocket == null) {
+                    JSObject errPayload = new JSObject();
+                    errPayload.put("message", "Bluetooth host stopped or could not accept connection.");
+                    notifyListeners("connectionError", errPayload);
+                }
+            }
+        }
     }
 
     @PluginMethod
@@ -312,7 +423,7 @@ public class NativeBluetoothPlugin extends Plugin {
             call.reject("Bluetooth is not available on this device.");
             return;
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !hasBluetoothPermissions()) {
+        if (!hasBluetoothPermissions()) {
             call.reject("Bluetooth permission is required.");
             return;
         }
@@ -325,41 +436,88 @@ public class NativeBluetoothPlugin extends Plugin {
         manualDisconnect = false;
 
         socketExecutor.execute(() -> {
-            BluetoothServerSocket srv = null;
             try {
                 if (adapter.isDiscovering()) {
                     adapter.cancelDiscovery();
                 }
-                srv = adapter.listenUsingRfcommWithServiceRecord(SERVICE_NAME, SPP_UUID);
-                serverSocket = srv;
+            } catch (SecurityException ignored) {
+            }
 
-                JSObject listeningPayload = new JSObject();
-                listeningPayload.put("listening", true);
-                notifyListeners("listening", listeningPayload);
-                call.resolve(listeningPayload);
+            BluetoothServerSocket sec = null;
+            BluetoothServerSocket insec = null;
+            try {
+                sec = adapter.listenUsingRfcommWithServiceRecord(SERVICE_NAME, SPP_UUID);
+            } catch (IOException | SecurityException ignored) {
+            }
+            try {
+                insec = adapter.listenUsingInsecureRfcommWithServiceRecord("GridlockXO-Open", APP_OPEN_UUID);
+            } catch (IOException | SecurityException ignored) {
+            }
 
-                BluetoothSocket accepted = srv.accept();
-                closeServerSocketQuietly();
+            if (sec == null && insec == null) {
+                call.reject("Could not open Bluetooth listener. Toggle Bluetooth off and on, then retry.");
+                return;
+            }
 
-                if (accepted != null) {
-                    activeSocket = accepted;
-                    BluetoothDevice remote = accepted.getRemoteDevice();
-                    JSObject connPayload = new JSObject();
-                    connPayload.put("deviceName", safeDeviceName(remote));
-                    connPayload.put("address", remote.getAddress());
-                    connPayload.put("role", "host");
-                    notifyListeners("connected", connPayload);
-                    startReaderLoop(accepted);
-                }
-            } catch (IOException | SecurityException ex) {
-                closeServerSocketQuietly();
-                if (!manualDisconnect) {
-                    JSObject errPayload = new JSObject();
-                    errPayload.put("message", "Bluetooth host stopped or could not accept connection.");
-                    notifyListeners("connectionError", errPayload);
-                }
+            secureServerSocket = sec;
+            insecureServerSocket = insec;
+
+            JSObject listeningPayload = new JSObject();
+            listeningPayload.put("listening", true);
+            notifyListeners("listening", listeningPayload);
+            call.resolve(listeningPayload);
+
+            AtomicBoolean acceptedOnce = new AtomicBoolean(false);
+            if (sec != null) {
+                final BluetoothServerSocket secRef = sec;
+                socketExecutor.execute(() -> {
+                    acceptOnServerSocket(secRef, acceptedOnce);
+                    secureServerSocket = null;
+                });
+            }
+            if (insec != null) {
+                final BluetoothServerSocket insecRef = insec;
+                socketExecutor.execute(() -> {
+                    acceptOnServerSocket(insecRef, acceptedOnce);
+                    insecureServerSocket = null;
+                });
             }
         });
+    }
+
+    @SuppressLint("MissingPermission")
+    private BluetoothSocket tryConnectWithFallbacks(BluetoothDevice device) throws Exception {
+        // 1. Open insecure RFCOMM channel (works cleanly across Android phones without PIN friction)
+        try {
+            BluetoothSocket s = device.createInsecureRfcommSocketToServiceRecord(APP_OPEN_UUID);
+            s.connect();
+            return s;
+        } catch (IOException ignored) {
+        }
+
+        // 2. Standard Classic SPP secure socket
+        try {
+            BluetoothSocket s = device.createRfcommSocketToServiceRecord(SPP_UUID);
+            s.connect();
+            return s;
+        } catch (IOException ignored) {
+        }
+
+        // 3. Standard Classic SPP insecure socket
+        try {
+            BluetoothSocket s = device.createInsecureRfcommSocketToServiceRecord(SPP_UUID);
+            s.connect();
+            return s;
+        } catch (IOException ignored) {
+        }
+
+        // 4. Reflection RFCOMM channel 1 fallback for vendor Bluetooth stacks
+        BluetoothSocket fallback = (BluetoothSocket) device
+            .getClass()
+            .getMethod("createRfcommSocket", int.class)
+            .invoke(device, 1);
+        fallback.connect();
+        return fallback;
     }
 
     @PluginMethod
@@ -376,7 +534,7 @@ public class NativeBluetoothPlugin extends Plugin {
             call.reject("Bluetooth is not available on this device.");
             return;
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !hasBluetoothPermissions()) {
+        if (!hasBluetoothPermissions()) {
             call.reject("Bluetooth permission is required.");
             return;
         }
@@ -395,21 +553,7 @@ public class NativeBluetoothPlugin extends Plugin {
                     adapter.cancelDiscovery();
                 }
                 BluetoothDevice device = adapter.getRemoteDevice(address.trim());
-                sock = device.createRfcommSocketToServiceRecord(SPP_UUID);
-                try {
-                    sock.connect();
-                } catch (IOException primaryEx) {
-                    try {
-                        sock.close();
-                    } catch (IOException ignored) {
-                    }
-                    // Fallback RFCOMM channel 1 for Android vendor quirks
-                    sock = (BluetoothSocket) device
-                        .getClass()
-                        .getMethod("createRfcommSocket", int.class)
-                        .invoke(device, 1);
-                    sock.connect();
-                }
+                sock = tryConnectWithFallbacks(device);
 
                 activeSocket = sock;
                 JSObject connPayload = new JSObject();
@@ -427,7 +571,7 @@ public class NativeBluetoothPlugin extends Plugin {
                     } catch (IOException ignored) {
                     }
                 }
-                call.reject("Could not connect. Make sure the friend tapped Host Match and devices are paired.");
+                call.reject("Could not connect. Ensure the other device tapped Host Bluetooth Match and Bluetooth is enabled.");
             }
         });
     }
@@ -465,13 +609,15 @@ public class NativeBluetoothPlugin extends Plugin {
         }
 
         writerExecutor.execute(() -> {
-            try {
-                OutputStream out = sock.getOutputStream();
-                out.write((data + "\n").getBytes(StandardCharsets.UTF_8));
-                out.flush();
-                call.resolve();
-            } catch (IOException ex) {
-                call.reject("Failed to send Bluetooth packet.", ex);
+            synchronized (writeLock) {
+                try {
+                    OutputStream out = sock.getOutputStream();
+                    out.write((data + "\n").getBytes(StandardCharsets.UTF_8));
+                    out.flush();
+                    call.resolve();
+                } catch (IOException ex) {
+                    call.reject("Failed to send Bluetooth packet.", ex);
+                }
             }
         });
     }
@@ -483,19 +629,27 @@ public class NativeBluetoothPlugin extends Plugin {
         call.resolve();
     }
 
-    private void closeServerSocketQuietly() {
-        BluetoothServerSocket srv = serverSocket;
-        serverSocket = null;
-        if (srv != null) {
+    private void closeServerSocketsQuietly() {
+        BluetoothServerSocket sec = secureServerSocket;
+        secureServerSocket = null;
+        if (sec != null) {
             try {
-                srv.close();
+                sec.close();
+            } catch (IOException ignored) {
+            }
+        }
+        BluetoothServerSocket insec = insecureServerSocket;
+        insecureServerSocket = null;
+        if (insec != null) {
+            try {
+                insec.close();
             } catch (IOException ignored) {
             }
         }
     }
 
     private void closeSocketsQuietly(boolean emitDisconnected) {
-        closeServerSocketQuietly();
+        closeServerSocketsQuietly();
         BluetoothSocket sock = activeSocket;
         activeSocket = null;
         if (sock != null) {

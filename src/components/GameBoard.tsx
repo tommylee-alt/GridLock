@@ -1,6 +1,6 @@
 import React, {useRef} from 'react';
 import type {CellValue, Player, WinInfo} from '../types/game';
-import {THEME_PRESETS, type BoardThemeId} from '../utils/themePresets';
+import {THEME_PRESETS, type BoardThemeId, type ThemePreset} from '../utils/themePresets';
 
 interface GameBoardProps {
   board: CellValue[];
@@ -10,6 +10,7 @@ interface GameBoardProps {
   lastMoveIndex: number | null;
   currentTurn: Player;
   boardTheme: BoardThemeId;
+  themePreset?: ThemePreset;
   highlightLastMove: boolean;
   showMoveHints: boolean;
   animationsEnabled: boolean;
@@ -36,6 +37,7 @@ export const GameBoard: React.FC<GameBoardProps> = ({
   lastMoveIndex,
   currentTurn,
   boardTheme,
+  themePreset,
   highlightLastMove,
   showMoveHints,
   animationsEnabled,
@@ -43,7 +45,10 @@ export const GameBoard: React.FC<GameBoardProps> = ({
 }) => {
   const cellRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const winSet = new Set(winInfo?.line ?? []);
-  const theme = THEME_PRESETS[boardTheme] ?? THEME_PRESETS.classic;
+  const theme =
+    themePreset ??
+    THEME_PRESETS[boardTheme as keyof typeof THEME_PRESETS] ??
+    THEME_PRESETS.classic;
 
   let lineCoords: {x1: number; y1: number; x2: number; y2: number} | null = null;
   if (winInfo) {
@@ -88,7 +93,7 @@ export const GameBoard: React.FC<GameBoardProps> = ({
 
   return (
     <div
-      className={`relative w-full max-w-[380px] sm:max-w-[430px] lg:max-w-[470px] aspect-square mx-auto p-3 sm:p-4 rounded-3xl border shadow-sm select-none transition-colors ${theme.boardFrameClass}`}
+      className={`relative w-full max-w-[380px] sm:max-w-[430px] lg:max-w-[470px] aspect-square mx-auto p-3 sm:p-4 rounded-3xl border shadow-sm select-none transition-colors gx-theme-board ${theme.boardFrameClass}`}
     >
       <div
         className="grid grid-cols-3 grid-rows-3 gap-2.5 sm:gap-3 w-full h-full"
@@ -127,12 +132,12 @@ export const GameBoard: React.FC<GameBoardProps> = ({
                   ? winInfo?.winner === 'X'
                     ? theme.xWinCellClass
                     : theme.oWinCellClass
-                  : 'bg-white dark:bg-slate-900 border-slate-200/90 dark:border-slate-700/80'
+                  : `gx-theme-cell ${theme.cellIdleClass}`
               } ${
                 isClickable
-                  ? 'hover:bg-slate-50 dark:hover:bg-slate-800/90 active:scale-[0.96] cursor-pointer shadow-xs'
+                  ? `${theme.cellHoverClass} active:scale-[0.96] cursor-pointer shadow-xs`
                   : 'cursor-default'
-              } ${isLastMove ? 'ring-2 ring-slate-400/70 dark:ring-slate-500/70' : ''}`}
+              } ${isLastMove ? theme.lastMoveRingClass : ''}`}
             >
               {cell === 'X' && (
                 <svg
@@ -150,7 +155,7 @@ export const GameBoard: React.FC<GameBoardProps> = ({
                     stroke="currentColor"
                     strokeWidth="10"
                     strokeLinecap="round"
-                    className={theme.xTextClass}
+                    className={`gx-theme-x ${theme.xTextClass}`}
                   />
                   <line
                     x1="62"
@@ -160,7 +165,7 @@ export const GameBoard: React.FC<GameBoardProps> = ({
                     stroke="currentColor"
                     strokeWidth="10"
                     strokeLinecap="round"
-                    className={theme.xTextClass}
+                    className={`gx-theme-x ${theme.xTextClass}`}
                   />
                 </svg>
               )}
@@ -180,7 +185,7 @@ export const GameBoard: React.FC<GameBoardProps> = ({
                     fill="none"
                     stroke="currentColor"
                     strokeWidth="10"
-                    className={theme.oTextClass}
+                    className={`gx-theme-o ${theme.oTextClass}`}
                   />
                 </svg>
               )}
@@ -188,7 +193,7 @@ export const GameBoard: React.FC<GameBoardProps> = ({
               {cell === null && isClickable && showMoveHints && (
                 <span
                   className={`opacity-0 group-hover:opacity-20 group-focus-visible:opacity-25 transition-opacity font-display text-3xl sm:text-4xl font-bold pointer-events-none ${
-                    currentTurn === 'X' ? theme.xTextClass : theme.oTextClass
+                    currentTurn === 'X' ? `gx-theme-x ${theme.xTextClass}` : `gx-theme-o ${theme.oTextClass}`
                   }`}
                   aria-hidden="true"
                 >
