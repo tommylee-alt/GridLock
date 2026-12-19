@@ -1,0 +1,134 @@
+name: Release Android APK
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version name, e.g. 1.2.0 (blank = 0.0.<run number>)'
+        required: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-apk-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Resolve version
+        id: ver
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then V="${GITHUB_REF_NAME#v}"
+          elif [[ -n "$INPUT_VERSION" ]]; then V="$INPUT_VERSION"
+          else V="0.0.${GITHUB_RUN_NUMBER}"; fi
+          echo "name=$V" >> "$GITHUB_OUTPUT"
+          echo "code=$GITHUB_RUN_NUMBER" >> "$GITHUB_OUTPUT"
+
+      - name: Install dependencies
+        run: bun install
+
+      - name: Check Capacitor is installed
+        run: |
+          for p in core cli android; do
+            test -d "node_modules/@capacitor/$p" || {
+              echo "::error::Missing @capacitor/$p. Run: bun add @capacitor/core @capacitor/android && bun add -d @capacitor/cli  (then commit bun.lock)"
+              exit 1
+            }
+          done
+
+      - name: Build web app
+        env:
+          VITE_APK_DOWNLOAD_URL: https://github.com/${{ github.repository }}/releases/latest/download/Gridlock-XO.apk
+        run: bun run build
+
+      - name: Prepare Android project
+        run: |
+          [ -d android ] || npx cap add android
+          if [ -f scripts/configure-capacitor.mjs ]; then npm run cap:configure; fi
+          npx cap sync android
+
+      - name: Set version
+        env:
+          NAME: ${{ steps.ver.outputs.name }}
+          CODE: ${{ steps.ver.outputs.code }}
+        run: |
+          F=android/app/build.gradle
+          sed -i -E "s/versionCode[ =]+[0-9]+/versionCode $CODE/; s/versionName[ =]+\"[^\"]*\"/versionName \"$NAME\"/" "$F"
+          grep -E "versionCode|versionName" "$F"
+          grep -q "versionCode $CODE" "$F"
+
+      - name: Build release APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon --stacktrace
+
+      - name: Align and sign
+        id: sign
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          UNSIGNED=$(ls android/app/build/outputs/apk/release/*.apk | head -1)
+
+          if [ -n "${KEYSTORE_BASE64:-}" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            KS="$RUNNER_TEMP/release.jks"
+            echo "release_key=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::No signing secrets set. Signing with a throwaway key: artifact only, no GitHub Release."
+            KS="$RUNNER_TEMP/throwaway.jks"
+            export KEYSTORE_PASSWORD=android KEY_ALIAS=throwaway KEY_PASSWORD=android
+            keytool -genkeypair -keystore "$KS" -alias throwaway -keyalg RSA -keysize 2048 \
+              -validity 30 -storepass android -keypass android -dname "CN=throwaway"
+            echo "release_key=false" >> "$GITHUB_OUTPUT"
+          fi
+
+          "$BT/zipalign" -p -f 4 "$UNSIGNED" "$RUNNER_TEMP/aligned.apk"
+          "$BT/apksigner" sign --ks "$KS" --ks-pass env:KEYSTORE_PASSWORD \
+            --ks-key-alias "$KEY_ALIAS" --key-pass env:KEY_PASSWORD \
+            --out Gridlock-XO.apk "$RUNNER_TEMP/aligned.apk"
+          "$BT/apksigner" verify --print-certs Gridlock-XO.apk
+          sha256sum Gridlock-XO.apk | tee Gridlock-XO.apk.sha256
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Gridlock-XO-${{ steps.ver.outputs.name }}
+          path: |
+            Gridlock-XO.apk
+            Gridlock-XO.apk.sha256
+
+      - name: Publish GitHub Release
+        if: steps.sign.outputs.release_key == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.ver.outputs.name }}
+          name: Gridlock XO v${{ steps.ver.outputs.name }}
+          generate_release_notes: true
+          files: |
+            Gridlock-XO.apk
+            Gridlock-XO.apk.sha256

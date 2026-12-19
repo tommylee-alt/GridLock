@@ -106,14 +106,9 @@ function applyServerMove(
 function sanitizeId(raw: unknown): string {
   if (typeof raw !== 'string') return '';
   const clean = raw.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
-  if (!clean) return '';
-  if (clean.startsWith('XO') && clean.length === 6) {
-    return `XO-${clean.slice(2)}`;
-  }
-  if (clean.length === 4) {
-    return `XO-${clean}`;
-  }
-  return raw.trim().toUpperCase().slice(0, 12);
+  if (clean.length === 6 && clean.startsWith('XO')) return `XO-${clean.slice(2)}`;
+  if (clean.length === 4) return `XO-${clean}`;
+  return '';
 }
 
 function sanitizeName(raw: unknown): string {
@@ -151,7 +146,7 @@ function applyCacheHeaders(res: Response, filePath: string) {
 }
 
 function attachMultiplayerServer(httpServer: http.Server) {
-  const wss = new WebSocketServer({noServer: true});
+  const wss = new WebSocketServer({noServer: true, maxPayload: 4 * 1024});
 
   httpServer.on('upgrade', (request, socket, head) => {
     const pathname = new URL(request.url || '/', 'http://localhost').pathname;
@@ -215,6 +210,8 @@ function attachMultiplayerServer(httpServer: http.Server) {
 
   wss.on('connection', (ws: WebSocket) => {
     let registeredId: string | null = null;
+    let windowStart = Date.now();
+    let windowCount = 0;
 
     ws.on('pong', () => {
       if (registeredId) {
@@ -224,6 +221,14 @@ function attachMultiplayerServer(httpServer: http.Server) {
     });
 
     ws.on('message', (raw) => {
+      // Basic flood protection: max 20 messages per second per socket.
+      const now = Date.now();
+      if (now - windowStart > 1000) {
+        windowStart = now;
+        windowCount = 0;
+      }
+      if (++windowCount > 20) return;
+
       let msg: Record<string, unknown>;
       try {
         msg = JSON.parse(String(raw)) as Record<string, unknown>;
@@ -507,6 +512,11 @@ async function startServer() {
     }
     return null;
   };
+
+  app.get('/healthz', (_req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ok: true});
+  });
 
   app.get('/api/apk-status', (_req: Request, res: Response) => {
     const apkPath = findLocalApkPath();
